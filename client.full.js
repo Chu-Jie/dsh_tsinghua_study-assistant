@@ -2687,6 +2687,104 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------------
+    // 上课：分屏状态机（纯函数，测试直接调；组件只负责画）
+    // ---------------------------------------------------------------------
+    /**
+     * 一节课的分屏状态：`{index, total, answers, showResult, startedAt, finished}`。
+     *
+     * action：
+     *   - `'next'` / `'prev'`：翻屏（越界夹住，不绕回）；
+     *   - `'finish'`：标记上完（成绩由调用方另算）；
+     *   - `{type:'answer', option, index?}`：答某屏的某个选项（`index` 缺省=当前屏）。
+     *
+     * 三条口径（与任务卡 ⑥.3 一致）：
+     *   1. **答错也允许进下一屏**，但记录的就是错的那个下标；
+     *   2. **一屏只收第一次作答**（重复点不改答案，也不刷新反馈）；
+     *   3. 永远返回新对象，不改入参 —— 测试可以直接拿旧 state 对比。
+     */
+    function lessonStep(state, action) {
+      const base = state !== null && typeof state === 'object' ? state : {};
+      const total = Number.isInteger(base.total) ? Math.max(0, base.total) : 0;
+      const index = Number.isInteger(base.index) ? Math.max(0, Math.min(Math.max(total - 1, 0), base.index)) : 0;
+      const answers = { ...(base.answers !== null && typeof base.answers === 'object' ? base.answers : {}) };
+      const showResult = { ...(base.showResult !== null && typeof base.showResult === 'object' ? base.showResult : {}) };
+      const type = typeof action === 'string' ? action : action?.type;
+
+      if (type === 'next') {
+        return { ...base, index: Math.min(index + 1, Math.max(total - 1, 0)), answers, showResult };
+      }
+      if (type === 'prev') {
+        return { ...base, index: Math.max(0, index - 1), answers, showResult };
+      }
+      if (type === 'finish') {
+        return { ...base, index, answers, showResult, finished: true };
+      }
+      if (type === 'answer') {
+        const screenIndex = Number.isInteger(action?.index) ? action.index : index;
+        const option = action?.option;
+        if (screenIndex < 0 || screenIndex >= total) return { ...base, index, answers, showResult };
+        if (!Number.isInteger(option) || option < 0) return { ...base, index, answers, showResult };
+        const key = String(screenIndex);
+        if (Object.prototype.hasOwnProperty.call(answers, key)) {
+          // 已经答过：锁住第一次选择（否则来回点能把错题刷成对题）
+          return { ...base, index, answers, showResult };
+        }
+        answers[key] = option;
+        showResult[key] = true;
+        return { ...base, index, answers, showResult };
+      }
+      return { ...base, index, answers, showResult };
+    }
+
+    /** 一节课的成绩：答对几题 / 共几题 / 实际答了几题。 */
+    function lessonScore(state, screens) {
+      const list = Array.isArray(screens) ? screens : [];
+      const answers = state !== null && typeof state === 'object' && state.answers !== null && typeof state.answers === 'object'
+        ? state.answers
+        : {};
+      let correct = 0;
+      let answered = 0;
+      list.forEach((screen, index) => {
+        const choice = answers[String(index)];
+        if (!Number.isInteger(choice)) return;
+        answered += 1;
+        if (choice === screen?.check?.answer) correct += 1;
+      });
+      return { total: list.length, answered, correct };
+    }
+
+    /** 选项字母：0→A、1→B…，只给 6 个以内（小题最多 6 项）。 */
+    function lessonLetter(index) {
+      const n = Number(index);
+      return Number.isInteger(n) && n >= 0 && n < 6 ? 'ABCDEF'[n] : '?';
+    }
+
+    /**
+     * 课件里的 Markdown 表格 → `<table>`。
+     *
+     * 为什么单独做：详解正文的 `analysisBlockNodes` 只认标题/列表/段落，不认表格；
+     * 直接把 `| a | b |` 丢进去会原样露出竖线，违背「每屏一张可视化」。
+     * 解析不出来（没有表头/分隔行）就退回 `analysisBlockNodes`，不让整屏空掉。
+     */
+    function lessonTableNodes(markdown, keyPrefix) {
+      const lines = String(markdown ?? '').split('\n').map((line) => line.trim()).filter((line) => line.startsWith('|'));
+      const cells = lines.map((line) => line.replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim()));
+      const rows = cells.filter((row) => row.length > 0 && !row.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === ''));
+      if (rows.length < 2) return analysisBlockNodes(markdown, keyPrefix);
+      const head = rows[0];
+      const body = rows.slice(1);
+      const headRow = h('tr', null,
+        ...head.map((cell, index) => h('th', { key: index }, ...mathInlineNodes(cell, `${keyPrefix}-h${index}`))));
+      const bodyRows = body.map((row, rowIndex) => h('tr', { key: rowIndex },
+        ...head.map((_, cellIndex) => h('td', { key: cellIndex }, ...mathInlineNodes(row[cellIndex] ?? '', `${keyPrefix}-c${rowIndex}-${cellIndex}`)))));
+      return [
+        h('table', { key: keyPrefix, className: 'sa-les-table' },
+          h('thead', null, headRow),
+          h('tbody', null, ...bodyRows)),
+      ];
+    }
+
+    // ---------------------------------------------------------------------
     // 样式：只用主题令牌，跟随明暗主题
     // ---------------------------------------------------------------------
 
@@ -3268,6 +3366,48 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
  .sa-browser-pane,.sa-focus-header,.sa-zoom-controls,.sa-read-size{display:none!important}
  .sa-reader-pane[data-focus-reader="true"]{position:static;height:auto;overflow:visible;padding:0}
 }
+
+/* ---- 上课浮层（2026-12-02 C 路线第一版）：独立浮层，不借 iframe、不借 data-study-mode ---- */
+/* .sa-root 自带 isolation:isolate + z-index:1，会把浮层锁在面板自己的层叠上下文里；
+   浮层一开就把根抬到和「学习模式」同一档，才能真正盖住侧边栏等兄弟。 */
+.sa-root:has(.sa-les-mask){z-index:2147483000}
+.sa-les-mask{position:fixed;inset:0;z-index:2147483100;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 82%,transparent)}
+.sa-les-card{display:flex;flex-direction:column;width:min(96vw,1100px);height:min(90vh,980px);max-height:90vh;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);overflow:hidden}
+.sa-les-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 18px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+.sa-les-head h3{margin:0;font-size:16px;font-weight:650;line-height:1.35}
+.sa-les-close{flex:none}
+.sa-les-body{flex:1 1 auto;min-height:0;overflow:auto;padding:18px 22px 8px}
+.sa-les-screen{max-width:88ch;margin:0 auto}
+.sa-les-kicker{font-size:12px;color:var(--dsw-alias-label-secondary);letter-spacing:.04em}
+.sa-les-title{margin:4px 0 10px;font-size:20px;line-height:1.35;font-weight:680}
+.sa-les-goals{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.sa-les-goal{font-size:12px;padding:2px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary)}
+.sa-les-lastrun{margin:0 0 10px;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+.sa-les-text{line-height:1.75;font-size:14.5px}
+.sa-les-visual{margin:12px 0 4px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);overflow-x:auto}
+.sa-les-visual-label{display:block;font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:2px}
+.sa-les-table{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.5}
+.sa-les-table th,.sa-les-table td{border:1px solid var(--dsw-alias-border-l1);padding:5px 7px;text-align:left;vertical-align:top}
+.sa-les-check{margin:14px 0 6px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2)}
+.sa-les-q{font-weight:640;line-height:1.6;margin-bottom:8px}
+.sa-les-opt{display:block;width:100%;text-align:left;margin:6px 0;padding:8px 10px;line-height:1.5}
+.sa-les-opt.is-correct{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.sa-les-opt.is-wrong{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);text-decoration:line-through}
+.sa-les-opt:disabled{cursor:default;opacity:1}
+.sa-les-feedback{margin-top:8px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1);line-height:1.6;font-size:13.5px}
+.sa-les-feedback.is-correct{color:var(--dsw-alias-state-success-primary)}
+.sa-les-feedback.is-wrong{color:var(--dsw-alias-state-error-primary)}
+.sa-les-foot{flex:none;padding:10px 18px 14px;border-top:1px solid var(--dsw-alias-border-l1)}
+.sa-les-progress{height:3px;background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-sm);overflow:hidden;margin-bottom:10px}
+.sa-les-progress span{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .18s ease}
+.sa-les-nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sa-les-count{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+.sa-les-state{max-width:62ch;margin:8vh auto;text-align:center}
+.sa-les-state h3{margin:0 0 8px;font-size:18px}
+.sa-les-actions{display:flex;justify-content:center;gap:8px;margin-top:16px;flex-wrap:wrap}
+.sa-les-done{max-width:74ch;margin:4vh auto}
+.sa-les-score{font-size:28px;font-weight:700;margin:6px 0 12px;color:var(--dsw-alias-brand-primary)}
+.sa-les-takeaways{margin:0;padding-left:18px;line-height:1.8}
 
 /* 打印：只印当前页签的内容。页签栏、按钮、输入框、内嵌滚动区在纸上没有意义，
    一律藏掉；卡片不让跨页断开，「资料正文/知识画布」这类限高容器在纸上要全展开。 */
@@ -10252,6 +10392,294 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           : null);
     }
 
+    // ---------------------------------------------------------------------
+    // 上课浮层：按知识点生成一节课（2026-12-02 C 路线第一版）
+    //
+    // 形态：全屏浮层（position:fixed），**不是** iframe，也**不进**「学习模式」
+    // （data-study-mode 那套是全屏专注阅读，和上课平级）。
+    // 数据：GET /lesson/get 先看缓存；没有就 POST /lesson/build 现备一节。
+    // 记账：最后一屏点「上完这节课」才 POST /lesson/progress（中途关掉不记）。
+    // ---------------------------------------------------------------------
+    const LESSON_ERROR_TEXT = {
+      'bad-node-id': '这个知识点 id 不对，先刷新一下知识点树。',
+      'unknown-node': '资料分析里没有这个知识点的详解，先去「资料」跑一次分析。',
+      'lesson-key-missing': '没读到模型密钥，先在设置里确认 magpie 通道可用。',
+      'lesson-unavailable': '备课通道没通（超时 / 限流 / 网络），稍后重试。',
+      'assistant-timeout': '备课超时了，重试一次通常能过。',
+      'lesson-invalid': '模型这次输出的课不合格（屏数或小题不完整），重试一次。',
+      'lesson-write-failed': '课备好了但没写进缓存，检查一下磁盘空间。',
+      'bad-seconds': '这节课的时长不对，没法记账。',
+    };
+
+    function LessonOverlay({ node, onClose, onFinished }) {
+      const nodeId = String(node?.id ?? '');
+      const nodeName = String(node?.name ?? '这个知识点');
+      const [phase, setPhase] = useState('loading');
+      const [lesson, setLesson] = useState(null);
+      const [error, setError] = useState('');
+      const [step, setStep] = useState({
+        index: 0,
+        total: 0,
+        answers: {},
+        showResult: {},
+        startedAt: Date.now(),
+        finished: false,
+      });
+      const [run, setRun] = useState(null);
+      const abortRef = useRef(null);
+      const mountedRef = useRef(true);
+
+      const screens = Array.isArray(lesson?.screens) ? lesson.screens : [];
+      const total = screens.length;
+      const index = total > 0 ? Math.max(0, Math.min(total - 1, step.index)) : 0;
+      const screen = total > 0 ? screens[index] : null;
+      const choice = screen !== null ? step.answers[String(index)] : undefined;
+      const answered = Number.isInteger(choice);
+      const correct = answered && screen !== null && choice === screen.check.answer;
+      const score = lessonScore(step, screens);
+
+      const applyLesson = (next) => {
+        if (!mountedRef.current) return;
+        const nextScreens = Array.isArray(next?.screens) ? next.screens : [];
+        setLesson(next);
+        setStep({
+          index: 0,
+          total: nextScreens.length,
+          answers: {},
+          showResult: {},
+          startedAt: Date.now(),
+          finished: false,
+        });
+        setPhase('ready');
+      };
+
+      const load = async (force) => {
+        if (!mountedRef.current) return;
+        setPhase('loading');
+        setError('');
+        try {
+          const cached = await getStudy('/lesson/get', { node: nodeId });
+          if (cached?.ok === true && cached.cached === true && cached.lesson !== null) {
+            applyLesson(cached.lesson);
+            return;
+          }
+          const controller = typeof AbortController === 'function' ? new AbortController() : null;
+          abortRef.current = controller;
+          const response = await fetch(`${API}/lesson/build`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
+            body: JSON.stringify({ node: nodeId, force: force === true }),
+            signal: controller !== null ? controller.signal : undefined,
+          });
+          const result = await response.json().catch(() => null);
+          if (result === null) throw new Error(`接口返回了非 JSON 内容（HTTP ${response.status}）`);
+          if (result.ok !== true) {
+            const message = LESSON_ERROR_TEXT[result.error] ?? result.detail ?? result.error ?? `HTTP ${response.status}`;
+            throw new Error(message);
+          }
+          applyLesson(result.lesson);
+        } catch (failure) {
+          if (!mountedRef.current) return;
+          if (failure?.name === 'AbortError') {
+            setError('已取消备课。');
+          } else {
+            const raw = String(failure?.message ?? failure);
+            setError(LESSON_ERROR_TEXT[raw] ?? raw);
+          }
+          setPhase('error');
+        }
+      };
+
+      useEffect(() => {
+        mountedRef.current = true;
+        load(false);
+        return () => {
+          mountedRef.current = false;
+          if (abortRef.current !== null && typeof abortRef.current.abort === 'function') abortRef.current.abort();
+        };
+        // 只按 nodeId 重载：刷新一次就是备一节新课
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [nodeId]);
+
+      // Esc 关掉浮层（和点右上角 × 等价），但不把点背景误当关闭 —— 上课误触代价太大
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (event?.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            onClose?.();
+          }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [onClose]);
+
+      const choose = (option) => setStep((prev) => lessonStep(prev, { type: 'answer', option, index }));
+      const go = (direction) => setStep((prev) => lessonStep(prev, direction));
+
+      const finish = async () => {
+        if (phase === 'saving') return;
+        const finalScore = lessonScore(step, screens);
+        const seconds = Math.max(1, Math.round((Date.now() - (Number.isFinite(step.startedAt) ? step.startedAt : Date.now())) / 1000));
+        const mistakes = screens
+          .map((item, screenIndex) => {
+            const picked = step.answers[String(screenIndex)];
+            if (!Number.isInteger(picked) || picked === item?.check?.answer) return '';
+            return String(item?.check?.explain ?? '');
+          })
+          .filter((item) => item !== '');
+        setPhase('saving');
+        try {
+          const result = await postStudy('/lesson/progress', {
+            node: nodeId,
+            seconds,
+            completed: true,
+            checks: { total: finalScore.total, correct: finalScore.correct },
+            mistakes,
+          });
+          setRun({ score: finalScore, seconds, result });
+        } catch (failure) {
+          setRun({
+            score: finalScore,
+            seconds,
+            result: { ok: false, error: String(failure?.message ?? failure) },
+          });
+        }
+        setStep((prev) => lessonStep(prev, 'finish'));
+        if (mountedRef.current) setPhase('done');
+      };
+
+      const close = () => onClose?.();
+      const finishAndClose = () => {
+        const callback = typeof onFinished === 'function' ? onFinished : onClose;
+        callback?.();
+      };
+
+      let body = null;
+      let footer = null;
+
+      if (phase === 'loading') {
+        body = h('div', { className: 'sa-les-state' },
+          h('h3', null, `${nodeName} · 正在备课…`),
+          h('p', { className: 'sa-muted' }, '第一次打开要现生成，约 30 秒；同一知识点备过之后会秒开。'),
+          h('div', { className: 'sa-les-actions' },
+            h('button', {
+              className: 'sa-btn',
+              onClick: () => {
+                if (abortRef.current !== null && typeof abortRef.current.abort === 'function') abortRef.current.abort();
+                close();
+              },
+            }, '取消')));
+      } else if (phase === 'error') {
+        body = h('div', { className: 'sa-les-state' },
+          h('h3', null, '备课没成功'),
+          h('p', { className: 'sa-error' }, error),
+          h('div', { className: 'sa-les-actions' },
+            h('button', { className: 'sa-btn primary', onClick: () => load(true) }, '重试'),
+            h('button', { className: 'sa-btn', onClick: close }, '关掉')));
+      } else if (phase === 'done') {
+        const takeaways = Array.isArray(lesson?.summary?.takeaways) ? lesson.summary.takeaways : [];
+        const resultOk = run?.result?.ok === true;
+        body = h('div', { className: 'sa-les-done' },
+          h('div', { className: 'sa-les-kicker' }, '上课结束'),
+          h('h3', { className: 'sa-les-title' }, lesson?.title ?? nodeName),
+          h('div', { className: 'sa-les-score' }, `${run?.score?.correct ?? score.correct} / ${run?.score?.total ?? score.total} 题答对`),
+          takeaways.length > 0
+            ? h('div', null,
+              h('div', { className: 'sa-muted' }, '这一节要记住：'),
+              h('ul', { className: 'sa-les-takeaways' }, ...takeaways.map((item, i) => h('li', { key: i }, item))))
+            : null,
+          resultOk
+            ? h('p', { className: 'sa-muted' }, `已记进学习记录：${run?.seconds ?? 0} 秒，掌握度跟着涨了一档。`)
+            : h('p', { className: 'sa-error' }, `成绩没写进学习记录（${run?.result?.error ?? '未知原因'}），但课上完了。`),
+          h('div', { className: 'sa-les-actions' },
+            h('button', { className: 'sa-btn primary', onClick: finishAndClose }, '回到知识点')));
+      } else if (screen !== null) {
+        const goals = index === 0 && Array.isArray(lesson?.goals) ? lesson.goals : [];
+        const options = Array.isArray(screen.check?.options) ? screen.check.options : [];
+        // 第 3 问选的是「成绩落盘」：重开这节课时，第一屏要能看见上次对几题、什么时候上的
+        const lastRun = index === 0 ? lesson?.lastRun : null;
+        const lastRunValid = lastRun !== null && lastRun !== undefined
+          && Number.isInteger(lastRun?.checks?.correct) && Number.isInteger(lastRun?.checks?.total);
+        let lastRunWhen = '';
+        if (lastRunValid) {
+          try {
+            const at = new Date(String(lastRun.at ?? ''));
+            lastRunWhen = Number.isNaN(at.getTime())
+              ? String(lastRun.at ?? '')
+              : at.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          } catch (error) { lastRunWhen = ''; }
+        }
+        body = h('div', { className: 'sa-les-screen' },
+          h('div', { className: 'sa-les-kicker' }, `第 ${index + 1} / ${total} 屏`),
+          h('h3', { className: 'sa-les-title' }, screen.title),
+          goals.length > 0
+            ? h('div', { className: 'sa-les-goals' }, ...goals.map((goal, i) => h('span', { key: i, className: 'sa-les-goal' }, goal)))
+            : null,
+          lastRunValid
+            ? h('div', { className: 'sa-les-lastrun' },
+              `上次：${lastRun.checks.correct}/${lastRun.checks.total} 题答对${lastRunWhen !== '' ? ` · ${lastRunWhen}` : ''}`)
+            : null,
+          h('div', { className: 'sa-les-text' }, ...analysisBlockNodes(screen.body, `les-body-${index}`)),
+          screen.visual?.kind !== 'none' && String(screen.visual?.content ?? '') !== ''
+            ? h('div', { className: 'sa-les-visual' },
+              h('span', { className: 'sa-les-visual-label' }, '可视化'),
+              ...(screen.visual.kind === 'table'
+                ? lessonTableNodes(screen.visual.content, `les-visual-${index}`)
+                : analysisBlockNodes(screen.visual.content, `les-visual-${index}`)))
+            : null,
+          h('div', { className: 'sa-les-check' },
+            h('div', { className: 'sa-les-q' }, screen.check.question),
+            ...options.map((option, optionIndex) => h('button', {
+              key: optionIndex,
+              type: 'button',
+              className: `sa-btn sa-les-opt${answered && optionIndex === screen.check.answer ? ' is-correct' : ''}${answered && optionIndex === choice && optionIndex !== screen.check.answer ? ' is-wrong' : ''}`,
+              disabled: answered,
+              onClick: () => choose(optionIndex),
+            }, `${lessonLetter(optionIndex)}. ${option}`)),
+            answered
+              ? h('div', { className: `sa-les-feedback ${correct ? 'is-correct' : 'is-wrong'}`, role: 'status' },
+                h('strong', null, correct ? '答对了' : `正确答案是 ${lessonLetter(screen.check.answer)}`),
+                h('div', null, screen.check.explain))
+              : null));
+
+        const percent = total > 0 ? ((index + 1) / total) * 100 : 0;
+        footer = h('div', { className: 'sa-les-foot' },
+          h('div', { className: 'sa-les-progress' }, h('span', { style: { width: `${percent}%` } })),
+          h('div', { className: 'sa-les-nav' },
+            h('button', { className: 'sa-btn', disabled: index === 0, onClick: () => go('prev') }, '‹ 上一屏'),
+            h('span', { className: 'sa-les-count' }, `第 ${index + 1} / ${total} 屏`),
+            index < total - 1
+              ? h('button', { className: 'sa-btn', onClick: () => go('next') }, '下一屏 ›')
+              : h('button', {
+                className: 'sa-btn primary',
+                disabled: phase === 'saving',
+                onClick: finish,
+              }, phase === 'saving' ? '正在记成绩…' : '上完这节课')));
+      }
+
+      return h('div', {
+        className: 'sa-les-mask',
+        role: 'presentation',
+        onMouseDown: (event) => {
+          // 只有点「卡片外」才算关闭；卡片内点空白不关
+          if (event?.target === event?.currentTarget) close();
+        },
+      }, h('div', {
+        className: 'sa-les-card',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': `${nodeName} · 上课`,
+      },
+      h('div', { className: 'sa-les-head' },
+        h('div', null,
+          h('h3', null, lesson?.title ?? nodeName),
+          h('div', { className: 'sa-muted' }, [node?.chapter, node?.section].filter((item) => item !== undefined && item !== null && String(item) !== '').join(' · ') || '按知识点上的短课')),
+        h('button', { className: 'sa-btn sa-les-close', title: '关掉这节课（Esc）', onClick: close }, '×')),
+      h('div', { className: 'sa-les-body' }, body),
+      footer));
+    }
+
     function KnowledgeTab({ docs = {}, refresh, focus = null, onFocusConsumed, initialView = null, onOpenMaterial }) {
       // 2026-10-23 凌晨：文档被外部改坏时 nodes 里可能出现 null / 非对象（真实渲染探针抓到过），
       // 这里统一先剔掉——树、体检、图、列表都靠这份 netNodes，任何一处拿到 null 都会整页白屏。
@@ -10280,6 +10708,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const [detail, setDetail] = useState(null); // { status, data }：证据里「看原页」用
       // 2026-11-25：知识点页「打开原件」的结果就地弹在卡片上（不再靠跳资料页看代码原文）
       const [openNotice, setOpenNotice] = useState(null); // { kind: 'ok' | 'error', text }
+      // 上课浮层（2026-12-02 C 路线第一版）：null＝关；否则是「正在给哪个知识点上课」的节点。
+      // 与 focusReading（学习模式）完全平级：互不依赖，也不共用 data-study-mode。
+      const [lessonNode, setLessonNode] = useState(null);
       const mindViewportRef = useRef(null);
       const zoomScrollRef = useRef(null);
       const [fullBrowser, setFullBrowser] = useState(false);
@@ -11690,7 +12121,15 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               typeof selectedPoint.level === 'string' && selectedPoint.level !== '' ? pill(selectedPoint.level, 'later') : null,
               ...(Array.isArray(selectedPoint.keywords) ? selectedPoint.keywords.slice(0, 8) : [])
                 .filter((word) => typeof word === 'string' && word !== '')
-                .map((word, index) => pill(word, 'soon'))),
+                .map((word, index) => pill(word, 'soon')),
+              // 上课入口（2026-12-02 C 路线第一版）：就在详解标题这一排，不另起一张卡；
+              // 点开是独立浮层，与右侧「进入学习模式」互不影响。
+              h('span', { className: 'sa-spacer' }),
+              h('button', {
+                className: 'sa-btn',
+                title: '把这个知识点讲成一节课（分屏讲 + 每屏小题 + 当堂判阅）',
+                onClick: () => { if (selectedNode !== null) setLessonNode(selectedNode); },
+              }, '开一节课')),
             ...analysisBlockNodes(selectedPoint.explain, 'exp'),
             detailFigures.length > 0
               ? h('div', { className: 'sa-reading', style: { marginTop: 8 } },
@@ -13141,7 +13580,23 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         ) : null,
         dueCard,
         batchCard,
-        addNodeCard, jobCard);
+        addNodeCard, jobCard,
+        // 上课浮层（2026-12-02）：挂在页面根节点下，position:fixed 盖住整个学习台；
+        // 不塞进 reader-pane，也不触发 data-study-mode —— 两条路完全平级。
+        lessonNode === null ? null : h(LessonOverlay, {
+          key: `lesson-${lessonNode.id}`,
+          node: lessonNode,
+          onClose: () => setLessonNode(null),
+          onFinished: () => {
+            setLessonNode(null);
+            if (typeof refresh === 'function') {
+              try {
+                const pending = refresh();
+                if (pending !== null && pending !== undefined && typeof pending.catch === 'function') pending.catch(() => {});
+              } catch (error) { /* 刷新失败不影响关闭浮层 */ }
+            }
+          },
+        }));
     }
 
     // ---------------------------------------------------------------------
@@ -15838,6 +16293,8 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           panel: FocusChatPanel,
         },
         probeRightTab: ProbeRightTab,
+        // 上课（2026-12-02）：分屏状态机 / 判分 / 浮层组件交给测试，渲染细节不必靠截图
+        lesson: { step: lessonStep, score: lessonScore, letter: lessonLetter, table: lessonTableNodes, overlay: LessonOverlay },
         parseWeeks,
         isWeekActive,
         currentTeachingWeek,

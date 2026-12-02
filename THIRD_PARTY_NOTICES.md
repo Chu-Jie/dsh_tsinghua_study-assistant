@@ -13,3 +13,10 @@
 
 Node 里运行需要三个浏览器 API 的空壳（`DOMMatrix` / `ImageData` / `Path2D`），在 `lib/pdf-text.js` 顶部用 20 行 polyfill 补，不引入 `@napi-rs/canvas`。pdfjs 加载时会往 stderr 打一行
 `Warning: Cannot load "@napi-rs/canvas" package`——那是它在找可选的渲染后端，取文字层不需要，可以忽略。
+
+## dsh-vibe-learning（只参考教学法，未内置代码）
+
+- 版本：`dsh-vibe-learning@0.5.1`（MIT License）
+- 关系：`lib/lesson.js` 的课作者 prompt 参考了它的 `lib/skill/index.js` 里 course-authoring 的四条教学法
+  （幻灯片式逐页讲学 / 每页必须可视化 / 页间连贯叙事 / 页内即时小题），按学习台的口径重写成中文 JSON schema。
+- 未复制它的代码、文案或数据；仓库里没有它的文件，运行时也不依赖它（本插件仍然零 `dependencies`）。

@@ -4652,3 +4652,92 @@ test('v2-B：打开知识点上报行为，改掌握度走「预览 → 确认�
   assert.ok(source.includes("'sa-assist-proposal'"), '预览确认行要有独立样式类');
   assert.ok(source.includes("'data-resolved'"), '预览行要标出已处理的终态');
 });
+
+test('上课：lessonStep 翻屏夹住 0~total-1，且不改入参', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const base = { index: 1, total: 6, answers: {}, showResult: {}, startedAt: 1000, finished: false };
+
+  const next = lib.lesson.step(base, 'next');
+  assert.equal(next.index, 2);
+  assert.equal(base.index, 1, '纯函数不能改入参，否则 UI 的旧状态会被悄悄改掉');
+  assert.notEqual(next, base, '必须返回新对象');
+
+  assert.equal(lib.lesson.step({ ...base, index: 5 }, 'next').index, 5, '最后一屏再点下一屏不允许绕回第 1 屏');
+  assert.equal(lib.lesson.step({ ...base, index: 0 }, 'prev').index, 0, '第一屏再点上一屏要夹住');
+  assert.equal(lib.lesson.step({ ...base, total: 0 }, 'next').index, 0, '空课不能翻出负数/NaN');
+});
+
+test('上课：小题只认第一次作答，答错也记下，且不挡翻屏', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const state = { index: 2, total: 6, answers: {}, showResult: {}, startedAt: 1000, finished: false };
+
+  const answered = lib.lesson.step(state, { type: 'answer', option: 3, index: 2 });
+  assert.equal(answered.answers['2'], 3);
+  assert.equal(answered.showResult['2'], true);
+  assert.deepEqual(state.answers, {}, '答题同样不能改入参');
+
+  const tampered = lib.lesson.step(answered, { type: 'answer', option: 0, index: 2 });
+  assert.equal(tampered.answers['2'], 3, '已经答过就不许改答案（否则来回点能把错题刷成对题）');
+  assert.equal(tampered.showResult['2'], true);
+
+  // 答错不挡翻屏：这是「即时判阅」，不是「答对才能继续」
+  const moved = lib.lesson.step(tampered, 'next');
+  assert.equal(moved.index, 3);
+  assert.equal(moved.answers['2'], 3);
+});
+
+test('上课：finish 只置标记，成绩由 lessonScore 单独算（未答的题不算对）', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const screens = [
+    { check: { answer: 0 } },
+    { check: { answer: 1 } },
+    { check: { answer: 2 } },
+  ];
+  const state = { index: 2, total: 3, answers: { 0: 0, 1: 2 }, showResult: { 0: true, 1: true }, startedAt: 1000, finished: false };
+
+  const score = lib.lesson.score(state, screens);
+  // vm 里造的对象与测试进程不是同一个 Object.prototype，逐字段比而不是整对象 deepEqual
+  assert.equal(score.total, 3);
+  assert.equal(score.answered, 2, '没答的题不进 answered');
+  assert.equal(score.correct, 1, '答对 1 / 答了 2 / 共 3');
+  assert.equal(lib.lesson.step(state, 'finish').finished, true);
+  assert.equal(lib.lesson.step(state, 'finish').answers['0'], 0, 'finish 不该动答案');
+  assert.equal(lib.lesson.letter(0), 'A');
+  assert.equal(lib.lesson.letter(3), 'D');
+  assert.equal(lib.lesson.letter(9), '?', '超出 6 个选项给 ?，不要 undefined');
+});
+
+test('上课：浮层首帧是「正在备课」而不是白屏，且不借 iframe / 学习模式', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const markup = createFakeServer().renderToStaticMarkup({
+    __el: true,
+    type: lib.lesson.overlay,
+    props: { node: { id: 'k_demo', name: '向量的秩', chapter: '第2章 向量' }, onClose() {}, onFinished() {} },
+    children: [],
+  });
+  assert.match(markup, /向量的秩/, '标题先给人知道在备哪一节');
+  assert.match(markup, /正在备课…/, '首帧必须是可见的「正在备课」，不能白屏');
+  assert.match(markup, /取消/, '备课中要能取消');
+
+  const source = fs.readFileSync(CLIENT_FILE, 'utf8');
+  const overlayBlock = source.slice(source.indexOf('function LessonOverlay'), source.indexOf('function KnowledgeTab'));
+  assert.ok(overlayBlock.length > 0);
+  assert.equal(overlayBlock.includes('iframe'), false, '硬约束：课件不许用 iframe 渲染');
+  assert.equal(overlayBlock.includes('data-study-mode'), false, '硬约束：上课浮层与学习模式平级，不借 data-study-mode');
+  assert.ok(overlayBlock.includes("role: 'dialog'"), '浮层要有 dialog 语义');
+  assert.ok(overlayBlock.includes("'sa-les-mask'") && overlayBlock.includes('position:fixed') === false, '浮层结构类要在（fixed 由 CSS 管）');
+  assert.ok(source.includes("'开一节课'"), '知识点详解上要有「开一节课」入口按钮');
+  assert.ok(source.includes('.sa-les-mask{position:fixed'), '浮层必须 fixed 盖住整个学习台，而不是挤在 reader-pane 里');
+});
+
+test('上课：Markdown 表格渲染成 table，不把竖线露在正文里；解析不出就退回段落', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.lesson.table('| 操作 | 代价 |\n| --- | --- |\n| 取秩 | O(1) |', 'tbl');
+  assert.ok(Array.isArray(nodes) && nodes.length === 1);
+  assert.equal(nodes[0].type, 'table', 'visual.kind=table 必须真的画 table');
+  assert.equal(JSON.stringify(nodes).includes('|'), false, '单元格文本不能带着原始竖线进界面');
+
+  const fallback = lib.lesson.table('这不是表格，只是一句话。', 'fb');
+  assert.ok(Array.isArray(fallback) && fallback.length > 0, '解析不出表格也不能整屏空掉');
+  assert.equal(fallback.some((node) => node?.type === 'table'), false);
+});
