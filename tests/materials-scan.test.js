@@ -89,6 +89,11 @@ test('分类：PPT 扩展名 / 教材 zip / 习题取字 / 教材 OCR / 提交�
     'lecture',
     '复习目录里是速查表/复习提纲，本质是讲义（2026-11-25 用户点名归讲义组）',
   );
+  assert.equal(
+    classifyMaterialPath('物理/_上传/BOOK.txt').group,
+    'lecture',
+    '_上传目录是教材/作业/课件取字文本素材，2026-11-28 归讲义组',
+  );
   assert.equal(classifyMaterialPath('物理/zz 杂项/其他.pdf').group, 'other');
   assert.equal(classifyMaterialPath('物理/提交文件/第01次/hw.pdf'), null, '提交件整目录不展示');
   assert.equal(classifyMaterialPath('物理/README.md').group, 'other', '学科根下的散文件归其他');
@@ -173,7 +178,7 @@ test('扫描：五组顺序固定、0 条组不出现、页码折叠成一行', 
 
     // 讲义 / 其他
     const lecture = payload.groups[3];
-    assert.deepEqual(lecture.sections[0].root.nodes.map((node) => node.name), ['讲义', 'EDA讲义']);
+    assert.deepEqual(lecture.sections[0].root.nodes.map((node) => node.name), ['讲义', 'EDA讲义', '_上传'], '`_上传/` 放的是教材/作业/课件取字文本，2026-11-28 归讲义组');
 
     assert.deepEqual(payload.counts, {
       textbook: 2,
@@ -183,10 +188,32 @@ test('扫描：五组顺序固定、0 条组不出现、页码折叠成一行', 
       exercise: 6,
       exerciseTextFiles: 2,
       exerciseTextPages: 2,
-      lecture: 3,
-      other: 3,
+      lecture: 4,
+      other: 2,
     });
     assert.equal(payload.total, 2 + 1 + 6 + 8 + 3 + 3);
+  } finally {
+    await removeTempDir(root);
+  }
+});
+
+test('扫描：取字桶 idxPath 反查资料索引（ocr.outDir 带学科前缀也要命中）', async () => {
+  const root = await buildFixture();
+  try {
+    // 资料索引 ocr.outDir 带学科目录名（与真实数据一致），桶 id 相对学科根
+    const indexFiles = [
+      { path: '物理/作业/第01次作业_原题.pdf', ocr: { outDir: '物理/作业/第01次作业_OCR文本' } },
+    ];
+    const scan = await scanSubjectMaterials({ rootAbs: root, subject: PHYSICS, indexFiles });
+    const exercise = scan.payload.groups.find((group) => group.id === 'exercise');
+    const homework = exercise.sections[0].root.nodes.find((node) => node.name === '作业');
+    const bucket = homework.texts.find((text) => text.name === '第01次作业_OCR文本');
+    assert.ok(bucket !== undefined);
+    assert.equal(
+      bucket.idxPath,
+      '物理/作业/第01次作业_原题.pdf',
+      'idxPath 要补学科前缀查表，否则为空（2026-11-28 修复的 bug 防回归）',
+    );
   } finally {
     await removeTempDir(root);
   }
