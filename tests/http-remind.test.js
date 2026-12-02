@@ -106,7 +106,7 @@ test('POST /remind：微信成功即止，返回 channel=weixin 与可发送文�
     assert.equal(calls.length, 1, '微信通了就不该再打扰 QQ');
     assert.equal(calls[0].botId, 'wx_test_bot');
     assert.equal(calls[0].targetId, 'owner-direct');
-    assert.match(result.text, /^【今日日程 · \d{2}\/\d{2} 周/, '文本以日程抬头开头');
+    assert.match(result.text, /^【今日日程 · \d{1,2}\/\d{1,2} 周/, '文本以日程抬头开头（M/D，不补零）');
     assert.match(result.text, /今天要交的实验报告/, '今天的 DDL 要进文本');
     assert.equal(result.attempts.length, 1);
   } finally {
