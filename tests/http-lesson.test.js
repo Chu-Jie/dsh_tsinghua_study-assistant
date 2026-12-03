@@ -30,11 +30,31 @@ function makeClock(startIso = '2026-12-02T13:00:00.000Z') {
   };
 }
 
-const BODY = '这是某一屏的讲稿。先承接上一屏看到的现象：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
-  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值随便改都不动秩；'
+/** 12 屏各不相同的开头（2026-12-04 卡：同一 opener 最多 3 屏）。 */
+const BODY_LEADS = [
+  '先看一个具体例子',
+  '再回到定义本身',
+  '把上一屏的结论收一收',
+  '现在把符号换成数字',
+  '换个角度看同一件事',
+  '把容易混的两件事分开',
+  '这一步要算一次总数',
+  '先记住结论再来推',
+  '把结构画出来才看得清',
+  '用一个小表对照着看',
+  '把条件逐条核对一遍',
+  '最后走一遍完整流程',
+];
+
+const BODY_TAIL = '看一个四个元素的小例子：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
+  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值改了也不动秩；'
   + '也正因为数的是个数，它永远不可能超过数组长度。把这一条咬住，后面判环、判重都能省一半力气。'
   + '上课时先别急着记公式，拿一个四个元素的例子手数一遍：第 1 位前面没人记 0，第 2 位前面只有第 1 位记 1，'
   + '数完再回头看定义，你会发现定义里每个字都在说同一件事——只数前面，不看内容。';
+
+function makeBody(index) {
+  return `${BODY_LEADS[index % BODY_LEADS.length]}。${BODY_TAIL}`;
+}
 
 const EXPLAIN = '秩按定义数的是前驱个数，所以改元素值不影响秩；把秩当成元素值会直接误判，按数组长度算也不对，'
   + '因为长度只说明最多能有几个前驱，不等于这一位真有那么多。';
@@ -63,7 +83,7 @@ function makeVisual(index) {
 function makeScreen(index) {
   const screen = {
     title: `第 ${index + 1} 屏｜为什么是秩`,
-    body: BODY,
+    body: makeBody(index),
     visual: makeVisual(index),
     check: {
       question: '秩的定义是什么？',
@@ -73,7 +93,11 @@ function makeScreen(index) {
     },
   };
   if (index < 5) {
-    screen.ask = { question: '改了元素的值，秩会变吗？', options: ['会', '不会'], hint: '想想秩数的是个数还是内容' };
+    screen.ask = {
+      question: '改了元素的值，秩会跟着变吗？',
+      options: ['会，把秩当成值就变', '不会，秩只看前驱个数', '把秩当成长度来数', '因为向量比大小'],
+      hint: '想想秩数的是个数还是内容',
+    };
   }
   return screen;
 }
@@ -621,6 +645,72 @@ test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不�
     assert.equal(result.error, 'lesson-truncated');
     assert.equal(calls, 1, '截断不重试（重试也是写不完）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：输出每屏同一开头 → 502，detail 指出过渡句套模板', async () => {
+  const templated = makeRawLesson(12);
+  templated.screens.forEach((screen) => {
+    screen.body = `很多人会说这一节只要记住公式；其实要先看关系。${BODY_TAIL}`;
+  });
+  const server = await startServer({ modelOutput: { content: JSON.stringify(templated) } });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 502);
+    const result = await response.json();
+    assert.equal(result.error, 'lesson-invalid');
+    assert.match(result.detail, /同一个开头/);
+    assert.equal(server.calls.length, 2, '模板句不合格要重试一次');
+    assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：2 条公式却没有 chart/plot → 502，detail 指出缺曲线', async () => {
+  const noCurve = makeRawLesson(12);
+  noCurve.screens.forEach((screen, index) => {
+    screen.visual = {
+      kind: 'diagram',
+      data: {
+        nodes: [{ id: 'n1', label: `甲${index}` }, { id: 'n2', label: '乙' }],
+        edges: [{ from: 'n1', to: 'n2' }],
+      },
+    };
+  });
+  const server = await startServer({
+    point: makePoint({ formulas: [{ tex: 'q = ne', plain: '电荷量等于电子数乘以元电荷' }, { tex: 'F = kq_1q_2/r^2' }] }),
+    modelOutput: { content: JSON.stringify(noCurve) },
+  });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 502);
+    const result = await response.json();
+    assert.equal(result.error, 'lesson-invalid');
+    assert.match(result.detail, /2 条公式/);
+    assert.match(result.detail, /chart\/plot/);
+    assert.equal(server.calls.length, 2);
+    assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：2 条公式 + 一屏 chart → 200（强制项不是一刀切）', async () => {
+  const withChart = makeRawLesson(12);
+  const server = await startServer({
+    point: makePoint({ formulas: [{ tex: 'q = ne' }, { tex: 'F = kq_1q_2/r^2' }] }),
+    modelOutput: { content: JSON.stringify(withChart) },
+  });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    const kinds = result.lesson.screens.map((screen) => screen.visual.kind);
+    assert.ok(kinds.includes('chart') && kinds.includes('plot'), '夹具本身就该有 chart/plot');
   } finally {
     await server.close();
   }

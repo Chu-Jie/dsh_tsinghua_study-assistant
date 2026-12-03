@@ -36,12 +36,32 @@ import {
 } from '../lib/lesson.js';
 import { makeTempDir, removeTempDir } from './_tmpdir.js';
 
-/** 一屏最小合法讲稿（v2：body ≥150 字，不然算敷衍）。 */
-const BODY = '这是某一屏的讲稿。先承接上一屏看到的现象：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
-  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值随便改都不动秩；'
+/** 12 屏各不相同的开头（2026-12-04 卡：同一 opener 最多 3 屏，所以夹具不能每屏同一句）。 */
+const BODY_LEADS = [
+  '先看一个具体例子',
+  '再回到定义本身',
+  '把上一屏的结论收一收',
+  '现在把符号换成数字',
+  '换个角度看同一件事',
+  '把容易混的两件事分开',
+  '这一步要算一次总数',
+  '先记住结论再来推',
+  '把结构画出来才看得清',
+  '用一个小表对照着看',
+  '把条件逐条核对一遍',
+  '最后走一遍完整流程',
+];
+
+/** 一屏最小合法讲稿（v2：body ≥150 字，不然算敷衍；v3 起开头按屏次换，避免撞 opener）。 */
+const BODY_TAIL = '看一个四个元素的小例子：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
+  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值改了也不动秩；'
   + '也正因为数的是个数，它永远不可能超过数组长度。把这一条咬住，后面判环、判重都能省一半力气。'
   + '上课时先别急着记公式，拿一个四个元素的例子手数一遍：第 1 位前面没人记 0，第 2 位前面只有第 1 位记 1，'
   + '数完再回头看定义，你会发现定义里每个字都在说同一件事——只数前面，不看内容。';
+
+function makeBody(index) {
+  return `${BODY_LEADS[index % BODY_LEADS.length]}。${BODY_TAIL}`;
+}
 
 /** 一道题的合格解析（v2：≥40 字）。 */
 const EXPLAIN = '秩按定义数的是前驱个数，所以改元素值不影响秩；把秩当成元素值会直接误判，按数组长度算也不对，'
@@ -75,7 +95,7 @@ function makeVisual(index) {
 function makeScreen(index) {
   const screen = {
     title: `第 ${index + 1} 屏｜把秩讲清楚`,
-    body: BODY,
+    body: makeBody(index),
     visual: makeVisual(index),
     check: {
       question: `第 ${index + 1} 屏里，秩到底数的是什么？`,
@@ -84,11 +104,11 @@ function makeScreen(index) {
       explain: EXPLAIN,
     },
   };
-  // 前 5 屏「先问后讲」（至少 4 屏的硬要求）
+  // 前 5 屏「先问后讲」（至少 4 屏的硬要求）；选项 4 个、每个 4~20 字
   if (index < 5) {
     screen.ask = {
       question: '改了元素的值，秩会跟着变吗？',
-      options: ['会，值变了秩就变', '不会，秩只看前驱'],
+      options: ['会，把秩当成值就变', '不会，秩只看前驱个数', '把秩当成长度来数', '因为向量比大小'],
       hint: '想想秩数的到底是什么',
     };
   }
@@ -272,19 +292,171 @@ test('normalizeLesson：plot 的 x 必须严格递增、点 5~60 个', () => {
   assert.match(rejectedFew.detail, /5~60 个/);
 });
 
-test('normalizeLesson：至少 4 屏带 ask，options 必须 2~4 个', () => {
+test('normalizeLesson：至少 4 屏带 ask，options 必须 3~4 个且每个 4~20 字', () => {
   const noAsk = makeRawLesson(12);
   noAsk.screens.forEach((screen) => { delete screen.ask; });
   const rejected = normalizeLesson(noAsk, { nodeId: 'k_demo' });
   assert.equal(rejected.ok, false);
   assert.match(rejected.detail, new RegExp(`至少 ${LESSON_MIN_ASK_SCREENS} 屏`));
 
-  const oneOption = makeRawLesson(12);
-  oneOption.screens[0].ask = { question: '是吗？', options: ['是'] };
-  const rejectedOption = normalizeLesson(oneOption, { nodeId: 'k_demo' });
+  const twoOptions = makeRawLesson(12);
+  twoOptions.screens[0].ask = { question: '是吗？', options: ['会变', '不会变'] };
+  const rejectedOption = normalizeLesson(twoOptions, { nodeId: 'k_demo' });
   assert.equal(rejectedOption.ok, false);
-  assert.match(rejectedOption.detail, /ask\.options 是 1 个/);
+  assert.match(rejectedOption.detail, /ask\.options 是 2 个/);
+  assert.match(rejectedOption.detail, /要求 3~4 个/);
+
+  const fiveOptions = makeRawLesson(12);
+  fiveOptions.screens[0].ask = {
+    question: '是吗？',
+    options: ['会变的', '不会变的', '看情况吧', '说不清楚', '还有这种'],
+  };
+  assert.equal(normalizeLesson(fiveOptions, { nodeId: 'k_demo' }).ok, false);
+
+  const shortOption = makeRawLesson(12);
+  shortOption.screens[0].ask = {
+    question: '是吗？',
+    options: ['会变色', '不会', '看情况吧', '说不清楚'],
+  };
+  const rejectedShort = normalizeLesson(shortOption, { nodeId: 'k_demo' });
+  assert.equal(rejectedShort.ok, false, '3 个字的选项等于没问');
+  assert.match(rejectedShort.detail, /要求每个 4~20 字/);
+
+  const longOption = makeRawLesson(12);
+  longOption.screens[0].ask = {
+    question: '是吗？',
+    options: ['会变的啊', '不会变的', '看情况吧', '啊'.repeat(21)],
+  };
+  const rejectedLong = normalizeLesson(longOption, { nodeId: 'k_demo' });
+  assert.equal(rejectedLong.ok, false);
+  assert.match(rejectedLong.detail, new RegExp(`是 21 字`));
 });
+
+test('normalizeLesson：ask 选项命中凑数词表就判错（背名字/画小人/颜色…）', () => {
+  const banned = makeRawLesson(12);
+  banned.screens[0].ask = {
+    question: '这一节为什么值得单独学？',
+    options: ['为了定量计算', '为了背名字', '为了画小人', '为了考试'],
+  };
+  const rejected = normalizeLesson(banned, { nodeId: 'k_demo' });
+  assert.equal(rejected.ok, false, '凑数选项必须判错，不能只警告');
+  assert.match(rejected.detail, /凑数词/);
+  assert.match(rejected.detail, /背名字/);
+
+  const green = makeRawLesson(12);
+  green.screens[0].ask = {
+    question: '改了元素的值，秩会跟着变吗？',
+    options: ['会，元素的值变了就变', '不会，秩只看前驱个数', '把秩当成长度来数', '因为向量比大小'],
+  };
+  assert.equal(normalizeLesson(green, { nodeId: 'k_demo' }).ok, true, '正常选项要放行');
+});
+
+test('normalizeLesson：ask 选项要接地（≥2 个与 pitfalls/keywords 有 ≥2 字公共子串）', () => {
+  const meta = { nodeId: 'k_demo', pitfalls: ['把秩当成元素的值'], keywords: ['秩', '向量'] };
+
+  const unrelated = makeRawLesson(12);
+  unrelated.screens[0].ask = {
+    question: '改了元素的值，秩会跟着变吗？',
+    options: ['会，值变了秩就变', '不会，秩只看前驱', '按数组长度来算', '以上说法都对'],
+  };
+  const rejected = normalizeLesson(unrelated, meta);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.detail, /ask 的干扰项不像真实误区/);
+
+  const grounded = makeRawLesson(12);
+  grounded.screens[0].ask = {
+    question: '改了元素的值，秩会跟着变吗？',
+    options: ['会，元素的值变了就变', '不会，秩只看前驱个数', '把秩当成长度来数', '因为向量比大小'],
+  };
+  const accepted = normalizeLesson(grounded, meta);
+  assert.equal(accepted.ok, true, '两个选项咬住易错/关键词就够了');
+  assert.equal(accepted.lesson.screens[0].ask.options.length, 4);
+
+  // 老调用不传 pitfalls/keywords 时不判接地性（新增字段必须可选）
+  assert.equal(normalizeLesson(unrelated, { nodeId: 'k_demo' }).ok, true);
+});
+
+test('normalizeLesson：同一 opener（前 8 字）超过 3 屏就判错，过渡句不能套模板', () => {
+  const same = makeRawLesson(12);
+  same.screens.forEach((screen) => { screen.body = `很多人会说这题只要记住结论；其实要先看关系。${BODY_TAIL}`; });
+  const rejected = normalizeLesson(same, { nodeId: 'k_demo' });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.detail, /同一个开头/);
+  assert.match(rejected.detail, /11 屏|12 屏/);
+
+  const template = makeRawLesson(12);
+  template.screens.forEach((screen, index) => {
+    screen.body = `${BODY_LEADS[index]}。很多人会说这步只要背结论；其实不是。${BODY_TAIL}`;
+  });
+  const rejectedTemplate = normalizeLesson(template, { nodeId: 'k_demo' });
+  assert.equal(rejectedTemplate.ok, false, '「很多人会说」超过 3 屏也要判错');
+  assert.match(rejectedTemplate.detail, /很多人会说/);
+
+  const green = makeRawLesson(12);
+  for (let index = 0; index < 3; index += 1) {
+    green.screens[index].body = `很多人会说这里只要记住公式；其实要先看关系。${BODY_TAIL}`;
+  }
+  const accepted = normalizeLesson(green, { nodeId: 'k_demo' });
+  assert.equal(accepted.ok, true, '3 屏以内是正常语气，不该判错');
+});
+
+test('buildLesson：point 的 pitfalls/keywords/formulas 会进 meta（ask 不接地直接判错）', async () => {
+  const unrelated = makeRawLesson(12);
+  for (let index = 0; index < 5; index += 1) {
+    unrelated.screens[index].ask.options = ['会，值变了秩就变', '不会，秩只看前驱', '按数组长度来算', '以上说法都对'];
+  }
+  const fake = makeChat([{ content: JSON.stringify(unrelated) }]);
+  const built = await buildLesson({
+    point: {
+      id: 'k_demo',
+      title: 'x',
+      explain: 'y'.repeat(100),
+      pitfalls: ['把秩当成元素的值'],
+      keywords: ['秩', '向量'],
+      formulas: [{ tex: 'a' }],
+    },
+    node: { id: 'k_demo' },
+    chat: fake.chat,
+  });
+  assert.equal(built.ok, false, 'material 里的 pitfalls 必须真的参与校验，不能只在单测里传');
+  assert.equal(built.error, 'lesson-invalid');
+  assert.match(built.detail, /ask 的干扰项不像真实误区/);
+  assert.equal(fake.calls.length, 2, '不合格要重试一次');
+});
+
+test('normalizeLesson：公式 ≥2 条的知识点必须有一屏 chart/plot', () => {
+  const meta = {
+    nodeId: 'k_demo',
+    formulas: [{ tex: 'q = ne' }, { tex: 'F = kq1q2/r^2' }],
+  };
+
+  const noCurve = makeRawLesson(12);
+  noCurve.screens.forEach((screen, index) => {
+    screen.visual = {
+      kind: 'diagram',
+      data: {
+        nodes: [{ id: 'n1', label: `甲${index}` }, { id: 'n2', label: '乙' }],
+        edges: [{ from: 'n1', to: 'n2' }],
+      },
+    };
+  });
+  const rejected = normalizeLesson(noCurve, meta);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.detail, /2 条公式/);
+  assert.match(rejected.detail, /chart\/plot/);
+
+  const withPlot = makeRawLesson(12);
+  withPlot.screens[3].visual = {
+    kind: 'plot',
+    data: { points: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]], xLabel: 'n', yLabel: 'q' },
+  };
+  const accepted = normalizeLesson(withPlot, meta);
+  assert.equal(accepted.ok, true, '有一屏 plot 就够');
+
+  // 只有 1 条公式不强制（模拟旧知识点）
+  assert.equal(normalizeLesson(noCurve, { nodeId: 'k_demo', formulas: [{ tex: 'q = ne' }] }).ok, true);
+});
+
 
 test('normalizeLesson：每题必须恰好 4 个选项，explain ≥40 字', () => {
   const threeOptions = makeRawLesson(12);
