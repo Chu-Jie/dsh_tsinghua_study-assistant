@@ -3367,23 +3367,23 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
  .sa-reader-pane[data-focus-reader="true"]{position:static;height:auto;overflow:visible;padding:0}
 }
 
-/* ---- 上课浮层（2026-12-02 C 路线第一版）：独立浮层，不借 iframe、不借 data-study-mode ---- */
-/* .sa-root 自带 isolation:isolate + z-index:1，会把浮层锁在面板自己的层叠上下文里；
-   浮层一开就把根抬到和「学习模式」同一档，才能真正盖住侧边栏等兄弟。 */
-.sa-root:has(.sa-les-mask){z-index:2147483000}
-.sa-les-mask{position:fixed;inset:0;z-index:2147483100;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 82%,transparent)}
-.sa-les-card{display:flex;flex-direction:column;width:min(96vw,1100px);height:min(90vh,980px);max-height:90vh;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);overflow:hidden}
-.sa-les-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 18px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
-.sa-les-head h3{margin:0;font-size:16px;font-weight:650;line-height:1.35}
-.sa-les-close{flex:none}
-.sa-les-body{flex:1 1 auto;min-height:0;overflow:auto;padding:18px 22px 8px}
+/* ---- 上课视图（2026-12-02 第一版做成了全屏遮罩；2026-12-03 A 卡改成「面板里的一个视图」）----
+   为什么：用户要的是「同时看中间讲义 + 右边讲解」，并且宽度可调。所以这里**刻意一条
+   position:fixed 都没有**（本卡第一验收点）：整块只吃父容器给的高度，跟面板一起变宽变窄。
+   .sa-les-pane 就是原来那张卡片的替代品：flex 列，头/正文/脚三段，窄到 280px 也不许溢出。 */
+.sa-les-pane{container-type:inline-size;container-name:sa-lesson;flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
+.sa-les-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+.sa-les-head h3{margin:0;font-size:15px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.sa-les-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 12px 8px}
+.sa-les-switch{flex:none;min-height:24px;padding:1px 8px;font-size:12px}
 .sa-les-screen{max-width:88ch;margin:0 auto}
 .sa-les-kicker{font-size:12px;color:var(--dsw-alias-label-secondary);letter-spacing:.04em}
-.sa-les-title{margin:4px 0 10px;font-size:20px;line-height:1.35;font-weight:680}
+.sa-les-title{margin:4px 0 10px;font-size:18px;line-height:1.35;font-weight:680;overflow-wrap:anywhere}
 .sa-les-goals{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
 .sa-les-goal{font-size:12px;padding:2px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary)}
 .sa-les-lastrun{margin:0 0 10px;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
-.sa-les-text{line-height:1.75;font-size:14.5px}
+/* 正文 ≤280px 窄栏也不许小于 14px、行高 1.7（卡 4.1）；长公式/长单词靠 overflow-wrap 兜底。 */
+.sa-les-text{line-height:1.7;font-size:14px;overflow-wrap:anywhere}
 .sa-les-visual{margin:12px 0 4px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);overflow-x:auto}
 .sa-les-visual-label{display:block;font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:2px}
 .sa-les-table{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.5}
@@ -3397,11 +3397,19 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-les-feedback{margin-top:8px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1);line-height:1.6;font-size:13.5px}
 .sa-les-feedback.is-correct{color:var(--dsw-alias-state-success-primary)}
 .sa-les-feedback.is-wrong{color:var(--dsw-alias-state-error-primary)}
-.sa-les-foot{flex:none;padding:10px 18px 14px;border-top:1px solid var(--dsw-alias-border-l1)}
+.sa-les-foot{flex:none;padding:8px 12px 12px;border-top:1px solid var(--dsw-alias-border-l1)}
 .sa-les-progress{height:3px;background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-sm);overflow:hidden;margin-bottom:10px}
 .sa-les-progress span{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .18s ease}
-.sa-les-nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.sa-les-count{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+/* 翻屏控件：默认一行（上一屏 / 计数 / 下一屏）；容器 <420px 时改成两行（计数一行、按钮一行），
+   不然 280px 宽的右栏里三个东西挤在一行会把中文按钮压成「‹ 上」这种断字。 */
+.sa-les-nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.sa-les-count{font-size:12.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+@container sa-lesson (max-width:420px){
+  .sa-les-nav .sa-les-count{flex:1 1 100%;order:-1;text-align:center}
+  .sa-les-nav .sa-btn{flex:1 1 0;min-width:0}
+  .sa-les-check{padding:10px 11px}
+  .sa-les-opt{padding:8px 9px}
+}
 .sa-les-state{max-width:62ch;margin:8vh auto;text-align:center}
 .sa-les-state h3{margin:0 0 8px;font-size:18px}
 .sa-les-actions{display:flex;justify-content:center;gap:8px;margin-top:16px;flex-wrap:wrap}
@@ -3514,15 +3522,67 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
  .sa-reader-pane[data-study-mode="true"][data-focus-three-col="true"]{padding:12px calc(var(--sa-focus-chat,0px) + 12px) 12px calc(var(--sa-focus-rail,120px) + 0px)}
 }
 /* 右栏（专注三栏的第三列）：顶部偏移走 --sa-focus-chat-top —— 进专注时按宿主顶栏高度让位，
-   否则头部的「收起 ⟩」正好压在 DSH 顶栏下面点不到（用户 m02542 反馈 1）。 */
-.sa-focus-chat{position:fixed;right:0;top:var(--sa-focus-chat-top,48px);bottom:0;z-index:2147483000;display:flex;flex-direction:column;gap:0;padding:0;box-sizing:border-box;overflow:hidden;width:var(--sa-focus-chat,360px);background-color:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm)}
+   否则头部的「收起 ⟩」正好压在 DSH 顶栏下面点不到（用户 m02542 反馈 1）。
+   container-type 只为「分段条在 <300px 退化成图标」这条容器查询服务（卡 4.3）：
+   宽度本来就是显式给的，加 inline-size 容器不会改变宽高计算。 */
+.sa-focus-chat{position:fixed;right:0;top:var(--sa-focus-chat-top,48px);bottom:0;z-index:2147483000;display:flex;flex-direction:column;gap:0;padding:0;box-sizing:border-box;overflow:hidden;width:var(--sa-focus-chat,360px);container-type:inline-size;container-name:sa-focus-chat;background-color:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm)}
 .sa-focus-chat-inner{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%;box-sizing:border-box}
-.sa-focus-chat-head{display:flex;align-items:center;gap:6px;flex:0 0 auto;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-2)}
-.sa-focus-chat-head>strong{flex:1 1 auto;min-width:0;font-size:15px;line-height:1.4;word-break:break-word}
-.sa-focus-chat-head .sa-btn{min-height:26px;padding:1px 8px;font-size:12px}
-.sa-focus-chat-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 0 auto;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
-.sa-focus-chat-model{flex:1 1 120px;min-width:0;font-size:12px;min-height:26px;box-sizing:border-box}
-.sa-focus-chat-tools .sa-btn{min-height:26px;padding:1px 8px;font-size:12px}
+/* 头部（2026-12-03 A 卡）：[标题] [模型胶囊] [会话胶囊] [⋯]，一行、超出省略。
+   原来那一排 28px 小按钮 + 两个原生 select 全部退场 —— 原生 select 就是「丑」的根源。
+   浮层列表锚在这条 head 上（position:relative），所以它们必须浮在对话/课件之上。 */
+.sa-focus-chat-head{position:relative;z-index:2;display:flex;align-items:center;gap:6px;flex:0 0 auto;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-2)}
+.sa-focus-chat-title{flex:1 1 auto;min-width:0;font-size:15px;line-height:1.4;font-weight:650;word-break:break-word;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 胶囊：图标 + 名字 + chevron。高度与旧图标按钮一致（26px），但形状是 DSH 那种圆角胶囊。 */
+.sa-fh-chip{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:min(150px,44%);height:26px;padding:0 8px;box-sizing:border-box;font-size:12px;line-height:1;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;font-family:inherit}
+.sa-fh-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.sa-fh-chip svg{flex:0 0 auto;width:13px;height:13px;display:block}
+.sa-fh-chip-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sa-fh-chip[aria-expanded="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-state-business-primary)}
+.sa-fh-more{width:26px;height:26px;min-width:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.sa-fh-more svg{display:block;width:15px;height:15px}
+/* 浮层列表（模型 / 会话）与「⋯」菜单：absolute 贴着 head 下沿，点外面或 Esc 关闭。 */
+.sa-fh-pop{position:absolute;top:calc(100% + 4px);right:8px;z-index:6;display:flex;flex-direction:column;gap:2px;min-width:200px;max-width:min(280px,calc(100% - 16px));max-height:min(320px,60vh);overflow:auto;padding:6px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:max(var(--dsw-radius-md,8px),10px);background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent)}
+.sa-fh-pop-search{width:100%;box-sizing:border-box;font-size:12.5px;font-family:inherit}
+.sa-fh-pop-item{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;padding:4px 8px;box-sizing:border-box;border:0;border-radius:max(var(--dsw-radius-sm,6px),8px);background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.4;text-align:left;cursor:pointer;font-family:inherit}
+.sa-fh-pop-item:hover,.sa-fh-pop-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}
+.sa-fh-pop-item[data-active="true"]{color:var(--dsw-alias-state-business-primary);font-weight:600}
+.sa-fh-pop-item svg{flex:0 0 auto;width:14px;height:14px;display:block}
+.sa-fh-check{flex:0 0 12px;width:12px;font-size:12px;line-height:1;text-align:center;color:var(--dsw-alias-state-business-primary)}
+.sa-fh-pop-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sa-fh-pop-meta{flex:0 0 auto;font-size:11px;color:var(--dsw-alias-label-caption)}
+.sa-fh-pop-empty{padding:6px 8px;font-size:12.5px;color:var(--dsw-alias-label-caption)}
+.sa-fh-menu{position:absolute;top:calc(100% + 4px);right:8px;z-index:7;display:flex;flex-direction:column;gap:2px;min-width:180px;padding:6px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:max(var(--dsw-radius-md,8px),10px);background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent)}
+.sa-fh-menu-item{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 8px;box-sizing:border-box;border:0;border-radius:max(var(--dsw-radius-sm,6px),8px);background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.2;text-align:left;cursor:pointer;font-family:inherit}
+.sa-fh-menu-item:hover,.sa-fh-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}
+.sa-fh-menu-item svg{flex:0 0 auto;width:15px;height:15px;display:block}
+/* 分段条：聊天 / 上课（卡 4.3）。未开课时「上课」是灰的，点了进选点列表；
+   <300px 时只留图标，不把标题挤没。 */
+.sa-focus-seg{display:flex;align-items:center;gap:4px;flex:0 0 auto;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-1)}
+.sa-focus-seg-item{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:26px;padding:0 12px;box-sizing:border-box;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1;cursor:pointer;font-family:inherit}
+.sa-focus-seg-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.sa-focus-seg-item[aria-selected="true"]{border-color:var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600}
+.sa-focus-seg-item[data-empty="true"]{color:var(--dsw-alias-label-tertiary)}
+.sa-focus-seg-item svg{width:14px;height:14px;display:block;flex:0 0 auto}
+@container sa-focus-chat (max-width:300px){
+  .sa-focus-seg-label{display:none}
+  .sa-focus-seg-item{padding:0 9px}
+}
+/* 再窄一点（<340px）连胶囊里的字也收掉，只留图标 —— 否则标题会被挤成「向..」，
+   两个胶囊各自占 44% 宽，用户既看不清模型也看不出这是哪节课。 */
+@container sa-focus-chat (max-width:340px){
+  .sa-fh-chip .sa-fh-chip-text{display:none}
+  .sa-fh-chip{padding:0 6px;gap:2px}
+}
+/* 两个视图都常挂着、只切显隐：切回聊天时消息与草稿不丢，切回上课时屏号与已答选项不丢（卡 4.3）。 */
+.sa-focus-chat-chat{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.sa-focus-chat-lesson{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+/* 选点列表（没上下文时）：搜索 + 最近学过的 + 结果，全部面板内滚动，不撑破窄栏。 */
+.sa-focus-lesson-pick{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:10px}
+.sa-focus-lesson-hint{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-caption);padding:2px}
+.sa-focus-lesson-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:6px 8px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:max(var(--dsw-radius-sm,6px),8px);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;font-family:inherit}
+.sa-focus-lesson-item:hover{border-color:var(--dsw-alias-brand-primary)}
+.sa-focus-lesson-name{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.sa-focus-lesson-meta{font-size:11px;line-height:1.4;color:var(--dsw-alias-label-caption)}
 .sa-focus-chat-log{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:10px}
 .sa-focus-chat-msg{display:flex;flex-direction:column;gap:3px;min-width:0}
 .sa-focus-chat-msg.user{align-items:flex-end}
@@ -8330,6 +8390,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     const FOCUS_CHAT_MIN = 260;
     const FOCUS_CHAT_MAX = 640;
     let focusLayoutMemory = { rail: FOCUS_RAIL_DEFAULT, chat: FOCUS_CHAT_DEFAULT, left: true, right: true };
+    /**
+     * 「第一次开课把右栏撑到 520」的一次性开关（2026-12-03 A 卡 4.4）。
+     *
+     * 只在本次页面生命周期里自动撑**一次**：用户拖窄之后再开课，不许每次都往回弹。
+     * 放在模块级而不是组件里，是因为 KnowledgeTab 会被「切页签」重建，ref 会跟着丢。
+     */
+    let lessonAutoWideDone = false;
 
     /** 把一次拖拽算出的栏宽夹进 [min, max]；坏值回 min，宁可小不撑破整个视口。 */
     function clampFocusSize(value, min, max) {
@@ -10393,10 +10460,11 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     }
 
     // ---------------------------------------------------------------------
-    // 上课浮层：按知识点生成一节课（2026-12-02 C 路线第一版）
+    // 上课视图：按知识点生成一节课（2026-12-02 C 路线第一版）
     //
-    // 形态：全屏浮层（position:fixed），**不是** iframe，也**不进**「学习模式」
-    // （data-study-mode 那套是全屏专注阅读，和上课平级）。
+    // 形态（2026-12-03 A 卡改造）：**面板里的一个视图**，不是全屏浮层 ——
+    //   卡里第一验收点就是「不许再出现 position:fixed 的遮罩」，因为用户要同时看中间的讲义。
+    //   所以这里只吃父容器（右侧学习助手面板）给的高度，宽度跟着面板拖。
     // 数据：GET /lesson/get 先看缓存；没有就 POST /lesson/build 现备一节。
     // 记账：最后一屏点「上完这节课」才 POST /lesson/progress（中途关掉不记）。
     // ---------------------------------------------------------------------
@@ -10411,7 +10479,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       'bad-seconds': '这节课的时长不对，没法记账。',
     };
 
-    function LessonOverlay({ node, onClose, onFinished }) {
+    function LessonOverlay({ node, onClose, onFinished, active = true, onSwitch = null }) {
       const nodeId = String(node?.id ?? '');
       const nodeName = String(node?.name ?? '这个知识点');
       const [phase, setPhase] = useState('loading');
@@ -10501,18 +10569,37 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [nodeId]);
 
-      // Esc 关掉浮层（和点右上角 × 等价），但不把点背景误当关闭 —— 上课误触代价太大
+      // 键盘（卡 4.1）：→ / 空格 下一屏、← 上一屏、Esc 退出上课视图回到聊天（不是关整个面板）。
+      // 只在「真在上课」时接管：藏到聊天后面时不许抢键，否则聊天框里按 Esc 会被吞掉。
       useEffect(() => {
+        if (active !== true) return undefined;
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
         const onKeyDown = (event) => {
-          if (event?.key === 'Escape') {
+          const tag = String(event?.target?.tagName ?? '').toUpperCase();
+          const key = event?.key;
+          // 输入框里打字 / 焦点在按钮上按空格 —— 都让给控件自己，别把「选这一项」变成「翻屏」
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || event?.target?.isContentEditable === true) return;
+          if (key === 'Escape') {
             if (typeof event.preventDefault === 'function') event.preventDefault();
             onClose?.();
+            return;
+          }
+          if (phase !== 'ready') return; // 备课中 / 结课页只认 Esc
+          if (key === 'ArrowLeft') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            go('prev');
+            return;
+          }
+          if (key === 'ArrowRight' || key === ' ' || key === 'Spacebar') {
+            if (tag === 'BUTTON') return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            go('next');
           }
         };
         document.addEventListener('keydown', onKeyDown);
         return () => document.removeEventListener('keydown', onKeyDown);
-      }, [onClose]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [active, onClose, phase]);
 
       const choose = (option) => setStep((prev) => lessonStep(prev, { type: 'answer', option, index }));
       const go = (direction) => setStep((prev) => lessonStep(prev, direction));
@@ -10576,7 +10663,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           h('p', { className: 'sa-error' }, error),
           h('div', { className: 'sa-les-actions' },
             h('button', { className: 'sa-btn primary', onClick: () => load(true) }, '重试'),
-            h('button', { className: 'sa-btn', onClick: close }, '关掉')));
+            h('button', { className: 'sa-btn', onClick: close }, '回聊天')));
       } else if (phase === 'done') {
         const takeaways = Array.isArray(lesson?.summary?.takeaways) ? lesson.summary.takeaways : [];
         const resultOk = run?.result?.ok === true;
@@ -10658,26 +10745,31 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               }, phase === 'saving' ? '正在记成绩…' : '上完这节课')));
       }
 
+      // 2026-12-03 A 卡：这里就是原来那张「全屏卡片」的替代品 —— 不再有 mask / dialog / aria-modal，
+      // 只是一个铺满面板内容区的视图（.sa-les-pane）。退出上课走分段条或 Esc，所以不再放右上角 ×。
       return h('div', {
-        className: 'sa-les-mask',
-        role: 'presentation',
-        onMouseDown: (event) => {
-          // 只有点「卡片外」才算关闭；卡片内点空白不关
-          if (event?.target === event?.currentTarget) close();
-        },
-      }, h('div', {
-        className: 'sa-les-card',
-        role: 'dialog',
-        'aria-modal': 'true',
+        className: 'sa-les-pane',
+        role: 'region',
         'aria-label': `${nodeName} · 上课`,
+        'data-sa-les-pane': true,
       },
       h('div', { className: 'sa-les-head' },
         h('div', null,
           h('h3', null, lesson?.title ?? nodeName),
           h('div', { className: 'sa-muted' }, [node?.chapter, node?.section].filter((item) => item !== undefined && item !== null && String(item) !== '').join(' · ') || '按知识点上的短课')),
-        h('button', { className: 'sa-btn sa-les-close', title: '关掉这节课（Esc）', onClick: close }, '×')),
+        // 「换一节」：课件开着的时候，选点列表否则就再也进不去了（分段条只会接着上当前这节）
+        typeof onSwitch === 'function'
+          ? h('button', {
+            type: 'button',
+            className: 'sa-btn sa-les-switch',
+            title: '换一节：回到知识点选择列表',
+            'aria-label': '换一节',
+            onClick: () => onSwitch(),
+          }, '换一节')
+          : null,
+      ),
       h('div', { className: 'sa-les-body' }, body),
-      footer));
+      footer);
     }
 
     function KnowledgeTab({ docs = {}, refresh, focus = null, onFocusConsumed, initialView = null, onOpenMaterial }) {
@@ -10708,9 +10800,8 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const [detail, setDetail] = useState(null); // { status, data }：证据里「看原页」用
       // 2026-11-25：知识点页「打开原件」的结果就地弹在卡片上（不再靠跳资料页看代码原文）
       const [openNotice, setOpenNotice] = useState(null); // { kind: 'ok' | 'error', text }
-      // 上课浮层（2026-12-02 C 路线第一版）：null＝关；否则是「正在给哪个知识点上课」的节点。
-      // 与 focusReading（学习模式）完全平级：互不依赖，也不共用 data-study-mode。
-      const [lessonNode, setLessonNode] = useState(null);
+      // 上课（2026-12-03 A 卡）：不再是浮层，状态全在右侧「学习助手」面板里，
+      // 这里只负责「把当前选中的知识点和撑宽回调传给面板」+ 上完课刷新网络。
       const mindViewportRef = useRef(null);
       const zoomScrollRef = useRef(null);
       const [fullBrowser, setFullBrowser] = useState(false);
@@ -10877,6 +10968,24 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const toggleLeftRail = (value) => { const next = value !== false; focusLayoutMemory.left = next; setLeftRailOpen(next); };
       /** 右栏显隐：同上。 */
       const toggleRightChat = (value) => { const next = value !== false; focusLayoutMemory.right = next; setRightChatOpen(next); };
+      /**
+       * 开课时把右栏撑到 520（2026-12-03 A 卡 4.4）。
+       *
+       * 三条约束都写在卡里，也都在这里落地：
+       *   1. 撑到 520 而不是 360 —— 360 放不下「题干 + 选项 + 翻屏条」，会被挤成一列窄条；
+       *   2. 只在**第一次**开课时撑（`lessonAutoWideDone`，模块级，一整个页面生命周期只生效一次），
+       *      用户之后自己拖窄了，再开课不许把宽度又弹回去；
+       *   3. 已经不窄（≥ 480）就什么都不做 —— 别把用户自己调宽的栏又缩回来。
+       * 拖拽/显隐那条路径仍然负责写 focusLayoutMemory，所以这里写完，退出再进还是 520。
+       */
+      const widenForLesson = () => {
+        if (lessonAutoWideDone === true) return;
+        lessonAutoWideDone = true;
+        if (chatWidth >= 480) return;
+        const next = clampFocusSize(520, FOCUS_CHAT_MIN, FOCUS_CHAT_MAX);
+        focusLayoutMemory.chat = next;
+        setChatWidth(next);
+      };
       // 块 E（2026-11-23）：右栏那句「在宿主右栏打开测试标签（HOST SLOT OK）」是探针的取证按钮，
       // 产品化后右栏里换成真聊天，这个按钮连同它的状态文案一起删掉。
       // 探针 tab 的**注册**保留（`study-assistant/probe`，默认关闭，localStorage 开关才启用）：
@@ -12116,20 +12225,16 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           // 先把整块内容组织成子节点数组，再整体交给 AnnotationLayer 渲染——
           // 批注标记要落在正文里（内联 <mark>），状态与浮动气泡共用同一份，与 MaterialReading 一致。
           const analysisChildren = [
+            // 2026-12-03 A 卡：这一排原来还有个「开一节课」按钮（点了弹全屏浮层）。
+            // 上课入口整建制搬进右侧「学习助手」面板的分段条，所以这里**删掉**，
+            // 用户不用再跑到知识点页签里找按钮（卡 4.2：入口只剩面板里那一处）。
             h('div', { className: 'sa-dock', style: { flexWrap: 'wrap' } },
               h('h3', { className: 'sa-section-title' }, '详解'),
               typeof selectedPoint.level === 'string' && selectedPoint.level !== '' ? pill(selectedPoint.level, 'later') : null,
               ...(Array.isArray(selectedPoint.keywords) ? selectedPoint.keywords.slice(0, 8) : [])
                 .filter((word) => typeof word === 'string' && word !== '')
                 .map((word, index) => pill(word, 'soon')),
-              // 上课入口（2026-12-02 C 路线第一版）：就在详解标题这一排，不另起一张卡；
-              // 点开是独立浮层，与右侧「进入学习模式」互不影响。
-              h('span', { className: 'sa-spacer' }),
-              h('button', {
-                className: 'sa-btn',
-                title: '把这个知识点讲成一节课（分屏讲 + 每屏小题 + 当堂判阅）',
-                onClick: () => { if (selectedNode !== null) setLessonNode(selectedNode); },
-              }, '开一节课')),
+            ),
             ...analysisBlockNodes(selectedPoint.explain, 'exp'),
             detailFigures.length > 0
               ? h('div', { className: 'sa-reading', style: { marginTop: 8 } },
@@ -13568,6 +13673,18 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           h(FocusChatPanel, {
             onHide: () => toggleRightChat(false),
             buildContext: buildFocusChatContext,
+            // 上课（2026-12-03 A 卡）：把「正在学的知识点」与选点数据交给面板，
+            // 面板自己管「聊天 / 上课」两视图与所有按钮；这里只提供数据与两个回调。
+            lessonNode: selectedNode,
+            lessonNodes: netRows,
+            lessonBehavior: docs?.learningBehavior ?? null,
+            onWidenLesson: widenForLesson,
+            onLessonFinished: typeof refresh === 'function' ? () => {
+              try {
+                const pending = refresh();
+                if (pending !== null && pending !== undefined && typeof pending.catch === 'function') pending.catch(() => {});
+              } catch (error) { /* 上完课刷不刷新都不影响界面 */ }
+            } : null,
             // 经聊天改完掌握度后让知识网络立刻反映（等级、章节统计读的都是同一份数据）。
             // `refresh()` 可能同步返回也可能返回 Promise，两种都接住；刷新失败不影响聊天回执。
             onMasteryChanged: typeof refresh === 'function' ? () => {
@@ -13581,22 +13698,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         dueCard,
         batchCard,
         addNodeCard, jobCard,
-        // 上课浮层（2026-12-02）：挂在页面根节点下，position:fixed 盖住整个学习台；
-        // 不塞进 reader-pane，也不触发 data-study-mode —— 两条路完全平级。
-        lessonNode === null ? null : h(LessonOverlay, {
-          key: `lesson-${lessonNode.id}`,
-          node: lessonNode,
-          onClose: () => setLessonNode(null),
-          onFinished: () => {
-            setLessonNode(null);
-            if (typeof refresh === 'function') {
-              try {
-                const pending = refresh();
-                if (pending !== null && pending !== undefined && typeof pending.catch === 'function') pending.catch(() => {});
-              } catch (error) { /* 刷新失败不影响关闭浮层 */ }
-            }
-          },
-        }));
+      );
     }
 
     // ---------------------------------------------------------------------
@@ -14100,6 +14202,75 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     }
 
     /**
+     * 会话浮层列表里每行右侧那一小段相对时间（2026-12-03 A 卡：会话胶囊的列表是两行/项）。
+     *
+     * 只吃字符串：`Date` 跨 realm 比 getTime 不安全（测试在 vm 里跑 client），
+     * 所以这里现读 `new Date(text).getTime()`，拿不到数字就不显示，绝不抛。
+     */
+    function chatRelativeTime(value, nowMs) {
+      const raw = typeof value === 'string' ? value.trim() : '';
+      if (raw === '') return '';
+      const at = new Date(raw);
+      const ms = at.getTime();
+      if (!Number.isFinite(ms)) return '';
+      const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+      const diff = now - ms;
+      if (!Number.isFinite(diff) || diff < 0) return '刚刚';
+      const minutes = Math.floor(diff / 60000);
+      if (minutes < 1) return '刚刚';
+      if (minutes < 60) return `${minutes} 分钟前`;
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return `${hours} 小时前`;
+      const days = Math.floor(hours / 24);
+      if (days === 1) return '昨天';
+      if (days < 30) return `${days} 天前`;
+      const month = String(at.getMonth() + 1).padStart(2, '0');
+      const day = String(at.getDate()).padStart(2, '0');
+      return `${at.getFullYear()}-${month}-${day}`;
+    }
+
+    /**
+     * 选点列表的候选（2026-12-03 A 卡 4.2）。
+     *
+     * - 空查询：按 `学习行为.json` 的 `nodes[nodeId].lastLearnedAt` 倒序，先给「最近学过的」；
+     *   学过的不足 10 个就按网络顺序补齐，列表永远不空着（用户至少要能点开一节课）。
+     * - 有关键词：名字/章/节/小节里包含关键词的都算，不分大小写。
+     *
+     * `behavior` 是整份 `学习行为.json`（可能拿不到，拿不到就当没学过）。
+     */
+    function lessonCandidates(nodes, behavior, query, limit) {
+      const rows = (Array.isArray(nodes) ? nodes : [])
+        .filter((item) => item !== null && typeof item === 'object' && String(item?.id ?? '') !== '');
+      const max = Number.isInteger(limit) && limit > 0 ? limit : 30;
+      const text = String(query ?? '').trim().toLowerCase();
+      if (text !== '') {
+        return rows.filter((item) => {
+          const hay = [
+            String(item.name ?? ''),
+            String(item.chapter ?? ''),
+            String(item.section ?? ''),
+            String(item.subsection ?? ''),
+          ].join(' ').toLowerCase();
+          return hay.includes(text);
+        }).slice(0, max);
+      }
+      const points = behavior !== null && typeof behavior === 'object'
+        && behavior.nodes !== null && typeof behavior.nodes === 'object' ? behavior.nodes : {};
+      const recent = [];
+      for (const item of rows) {
+        const point = points[String(item.id)];
+        const at = String(point?.lastLearnedAt ?? '');
+        const ms = at === '' ? NaN : new Date(at).getTime();
+        if (Number.isFinite(ms)) recent.push({ item, ms });
+      }
+      recent.sort((a, b) => b.ms - a.ms);
+      const learned = recent.slice(0, 10).map((entry) => entry.item);
+      if (learned.length >= max) return learned.slice(0, max);
+      const rest = rows.filter((item) => learned.every((pick) => pick.id !== item.id));
+      return learned.concat(rest).slice(0, max);
+    }
+
+    /**
      * 后端回的 `proposedAction` 只认两种「改掌握度」的预览，别的形状一律当没有。
      *
      * 认错形状的后果是界面上出现一排点了没用的按钮，所以这里宁可少认。
@@ -14227,6 +14398,15 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const onHide = typeof props.onHide === 'function' ? props.onHide : () => {};
       const buildContext = typeof props.buildContext === 'function' ? props.buildContext : () => ({ studyMode: true });
       const onMasteryChanged = typeof props.onMasteryChanged === 'function' ? props.onMasteryChanged : null;
+      // 2026-12-03 A 卡：上课搬进右栏之后，这三样由 KnowledgeTab 现成传进来——
+      //   lessonNode   当前选中的知识点（「正在学的那个」）；没有就出选点列表
+      //   lessonNodes  知识网络里可上课的节点（选点列表的数据源）
+      //   lessonBehavior 学习行为.json（按 lastLearnedAt 排「最近学过的」）
+      const lessonNode = props?.lessonNode !== null && typeof props?.lessonNode === 'object' ? props.lessonNode : null;
+      const lessonNodes = Array.isArray(props?.lessonNodes) ? props.lessonNodes : [];
+      const lessonBehavior = props?.lessonBehavior !== null && typeof props?.lessonBehavior === 'object' ? props.lessonBehavior : null;
+      const onLessonFinished = typeof props?.onLessonFinished === 'function' ? props.onLessonFinished : null;
+      const onWidenLesson = typeof props?.onWidenLesson === 'function' ? props.onWidenLesson : null;
 
       const [draft, setDraft] = useState('');
       const [messages, setMessages] = useState([]);
@@ -14239,13 +14419,23 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       // 多会话（复用 v2-C 那套接口）：conversationId 带进请求才会落盘
       const [conversationId, setConversationId] = useState('');
       const [sessions, setSessions] = useState([]);
-      const [sessionsShown, setSessionsShown] = useState(false);
       const [includeArchived, setIncludeArchived] = useState(false);
       const [renamingId, setRenamingId] = useState('');
       const [renameDraft, setRenameDraft] = useState('');
       const [sessionError, setSessionError] = useState('');
       const [hasSummary, setHasSummary] = useState(false);
+      // 2026-12-03 A 卡：两个视图 + 三个浮层（模型 / 会话 / ⋯）。
+      // pane 只切显隐、不卸载视图 —— 切回聊天对话不丢，切回上课课件进度不丢（卡 4.3）。
+      const [pane, setPane] = useState('chat');
+      const [lesson, setLesson] = useState(null); // { id, name, chapter, section }：正在上的那节课
+      const [pickerQuery, setPickerQuery] = useState('');
+      const [modelOpen, setModelOpen] = useState(false);
+      const [modelQuery, setModelQuery] = useState('');
+      const [sessionOpen, setSessionOpen] = useState(false);
+      const [moreOpen, setMoreOpen] = useState(false);
       const logRef = useRef(null);
+      // 头部宿主：三个浮层都挂在这条 head 上，点外面要能判定「点在不在浮层/胶囊里」。
+      const headRef = useRef(null);
 
       // 模型下拉的选项：进右栏拉一次（服务端转网关 /models）。拿不到就留在默认模型上并提示一句，
       // 绝不因为下拉没选项就把聊天拦住。
@@ -14286,7 +14476,35 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         const el = logRef.current;
         if (el === null || el === undefined || typeof el.scrollHeight !== 'number') return;
         el.scrollTop = el.scrollHeight;
-      }, [messages, busy, sessionsShown]);
+      }, [messages, busy, sessionOpen]);
+
+      // 浮层开着时：点外面关闭、Esc 关闭（卡 4.5）。只认真 DOM —— 测试里的假 document
+      // 没有 addEventListener，就直接退场，绝不因为环境缺 API 把整页挂掉。
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        if (modelOpen !== true && sessionOpen !== true && moreOpen !== true) return undefined;
+        const onPointerDown = (event) => {
+          const head = headRef.current;
+          const target = event?.target;
+          // 点在头部里（胶囊/浮层/菜单/标题）不算「点外面」——那些元素的点击自己管开关
+          if (head !== null && head !== undefined && typeof head.contains === 'function' && target && head.contains(target)) return;
+          setModelOpen(false);
+          setSessionOpen(false);
+          setMoreOpen(false);
+        };
+        const onKeyDown = (event) => {
+          if (event?.key !== 'Escape') return;
+          setModelOpen(false);
+          setSessionOpen(false);
+          setMoreOpen(false);
+        };
+        document.addEventListener('mousedown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+          document.removeEventListener('mousedown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      }, [modelOpen, sessionOpen, moreOpen]);
 
       /** 新开会话：清空本地对话并置空 conversationId（下一次发送会新建一条落盘会话）。 */
       const startNewSession = () => {
@@ -14296,7 +14514,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         setFailure('');
         setSessionError('');
         setHasSummary(false);
-        setSessionsShown(false);
+        setSessionOpen(false);
       };
 
       /** 切到某个历史会话：从磁盘读回全文（含 summary 提示），并置 conversationId。 */
@@ -14316,7 +14534,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             setMessages(mapSessionMessages(session.messages));
             setHasSummary(typeof session.summary === 'string' && session.summary.trim() !== '');
             setConversationId(sid);
-            setSessionsShown(false);
+            setSessionOpen(false);
             setSessionError('');
             setFailure('');
           })
@@ -14684,138 +14902,319 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         );
       };
 
-      /** 会话切换条（收起列表时）：当前会话标题 + 条数。没有 conversationId 就是「新会话」。 */
-      const renderSessionBarCurrent = () => {
-        const current = conversationId === ''
-          ? null
-          : sessions.find((item) => item.id === conversationId) ?? null;
-        const title = current !== null ? current.title : (messages.length === 0 ? '新会话' : '当前会话');
-        return h('div', { className: 'sa-asst-sessions', 'data-sa-focus-bar': true },
-          h('span', { className: 'sa-asst-cur' },
-            title,
-            current !== null && current.messageCount > 0
-              ? h('span', { className: 'sa-asst-cur-sub' }, ` · ${current.messageCount} 条`)
-              : null,
-          ),
-          sessionError !== ''
-            ? h('span', { className: 'sa-muted', style: { color: 'var(--dsw-alias-state-error-primary)' } }, sessionError)
-            : null,
+      /** 当前会话（没有 conversationId、或列表里还没拉到它就是 null）。 */
+      const currentSession = conversationId === ''
+        ? null
+        : sessions.find((item) => item.id === conversationId) ?? null;
+      /** 会话胶囊上那行字：当前会话标题（截断交给 CSS），没有就「新会话」。 */
+      const sessionTitle = currentSession !== null
+        ? String(currentSession.title ?? '当前会话')
+        : (messages.length === 0 ? '新会话' : '当前会话');
+      /** 头部标题：聊天时是「学习助手」，上课时就是这一节的知识点名（卡 4.5 的 [标题/知识点名]）。 */
+      const headTitle = pane === 'lesson'
+        ? (lesson !== null ? String(lesson.name ?? '上课') : '上课 · 选个知识点')
+        : '学习助手';
+
+      /** 模型浮层的选项：搜索框只在本地过滤，不再多打一次 /assistant/models。 */
+      const filteredModels = (() => {
+        const query = modelQuery.trim().toLowerCase();
+        if (query === '') return models;
+        return models.filter((item) => String(item.id ?? '').toLowerCase().includes(query));
+      })();
+
+      /**
+       * 会话浮层的行（2026-12-03 A 卡 4.5）：每项两行 —— 第一行标题、第二行「N 条 · 相对时间」。
+       * 改名/归档两个旧能力没收掉，收在行尾两个小按钮里（列表本身是浮层，不再占对话区高度）。
+       */
+      const renderSessionRows = () => sessions.map((item) => {
+        const renaming = renamingId === item.id;
+        const when = chatRelativeTime(item.updatedAt, Date.now());
+        const meta = [`${Number.isFinite(item.messageCount) ? item.messageCount : 0} 条`, when]
+          .filter((part) => typeof part === 'string' && part !== '')
+          .join(' · ');
+        return h('div', {
+          key: `sa-fh-session-${item.id}`,
+          className: 'sa-fh-sess',
+          'data-sa-session': item.id,
+          'data-active': item.id === conversationId ? 'true' : 'false',
+          'data-archived': item.archived === true ? 'true' : 'false',
+        },
+          renaming
+            ? h('div', { className: 'sa-fh-sess-main' },
+                h('input', {
+                  type: 'text',
+                  className: 'sa-input',
+                  value: renameDraft,
+                  autoFocus: true,
+                  'aria-label': '会话新标题',
+                  onChange: (event) => setRenameDraft(String(event?.target?.value ?? '')),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
+                    else if (event.key === 'Escape') { setRenamingId(''); setRenameDraft(''); }
+                  },
+                }),
+                h('div', { className: 'sa-fh-sess-acts' },
+                  h('button', { className: 'sa-btn primary', type: 'button', onClick: () => commitRename(item.id) }, '存'),
+                  h('button', {
+                    className: 'sa-btn', type: 'button',
+                    onClick: () => { setRenamingId(''); setRenameDraft(''); },
+                  }, '取消'),
+                ))
+            : h('button', {
+                type: 'button',
+                className: 'sa-fh-pop-item sa-fh-sess-main',
+                title: '点开这条会话',
+                onClick: () => openSession(item.id),
+              },
+                h('span', { className: 'sa-fh-sess-text' },
+                  h('span', { className: 'sa-asst-item-title' }, String(item.title ?? '')),
+                  h('span', { className: 'sa-fh-sess-meta' }, meta),
+                ),
+              ),
+          renaming
+            ? null
+            : h('div', { className: 'sa-fh-sess-acts' },
+                h('button', {
+                  className: 'sa-btn', type: 'button', title: '改名',
+                  onClick: () => { setRenamingId(item.id); setRenameDraft(String(item.title ?? '')); },
+                }, '改名'),
+                item.archived === true
+                  ? h('button', {
+                    className: 'sa-btn', type: 'button', title: '取消归档，放回列表',
+                    onClick: () => toggleArchive(item.id, false),
+                  }, '取消归档')
+                  : h('button', {
+                    className: 'sa-btn', type: 'button', title: '归档（只隐藏，不删磁盘，可切回）',
+                    onClick: () => toggleArchive(item.id, true),
+                  }, '归档'),
+              ),
+        );
+      });
+
+      /**
+       * 选点列表（卡 4.2）：没有「正在学的知识点」时，面板里就地挑一个。
+       * 搜索框 + 最近学过的（按 lastLearnedAt）+ 结果；全部面板内滚动，不撑破 280px 窄栏。
+       */
+      const renderLessonPicker = () => {
+        const query = pickerQuery.trim();
+        const rows = lessonCandidates(lessonNodes, lessonBehavior, pickerQuery, query === '' ? 20 : 30);
+        return h('div', { className: 'sa-focus-lesson-pick', 'data-sa-lesson-pick': true },
+          h('input', {
+            className: 'sa-input sa-fh-pop-search',
+            type: 'text',
+            value: pickerQuery,
+            placeholder: '搜知识点名字 / 章节',
+            'aria-label': '搜要上课的知识点',
+            onChange: (event) => setPickerQuery(String(event?.target?.value ?? '')),
+          }),
+          h('div', { className: 'sa-focus-lesson-hint' },
+            query === ''
+              ? '最近学过的排在前面；也可以直接搜名字。'
+              : `「${query}」的匹配结果（${rows.length} 个）`),
+          rows.length === 0
+            ? h('div', { className: 'sa-focus-lesson-hint' },
+              query === ''
+                ? '知识网络里还没有能上课的节点：先去「资料」跑一次分析，出了详解再回来。'
+                : '没有匹配的知识点。换个词试试，或先回知识点页把它的详解跑出来。')
+            : rows.map((item) => h('button', {
+              key: `sa-focus-pick-${item.id}`,
+              type: 'button',
+              className: 'sa-focus-lesson-item',
+              'data-sa-pick': String(item.id ?? ''),
+              onClick: () => startLesson(item),
+            },
+              h('span', { className: 'sa-focus-lesson-name' }, String(item.name ?? item.id ?? '')),
+              h('span', { className: 'sa-focus-lesson-meta' },
+                [item.chapter, item.section, item.subsection]
+                  .filter((part) => part !== null && part !== undefined && String(part) !== '')
+                  .join(' · ') || '没挂章节'))),
         );
       };
 
+      /** 开这节课：切到上课视图 + 撑宽一次（撑宽由 KnowledgeTab 做，只做一次）。 */
+      const startLesson = (node) => {
+        if (node === null || node === undefined || typeof node !== 'object') return;
+        setLesson(node);
+        setPane('lesson');
+        setPickerQuery('');
+        setModelOpen(false);
+        setSessionOpen(false);
+        setMoreOpen(false);
+        if (onWidenLesson !== null) {
+          try { onWidenLesson(); } catch (error) { /* 撑不宽不影响上课 */ }
+        }
+      };
+
       /**
-       * 会话列表（展开时）：全局列表（不按主界面页签分）。
-       * 每行可点开、改名（titleCustom）、归档/取消归档；归档项只在 includeArchived 时出现。
+       * 分段切换（卡 4.3）：回聊天只切视图；去上课——已经有课就接着上，
+       * 有「正在学的知识点」就直接为它开课，都没有就出选点列表。
        */
-      const renderSessionList = () => {
-        const rows = sessions.map((item) => {
-          const renaming = renamingId === item.id;
-          return h('div', {
-            key: `sa-focus-session-${item.id}`,
-            className: 'sa-asst-item',
-            'data-active': item.id === conversationId,
-            'data-archived': item.archived === true,
+      const choosePane = (next) => {
+        setModelOpen(false);
+        setSessionOpen(false);
+        setMoreOpen(false);
+        if (next !== 'lesson') { setPane('chat'); return; }
+        if (lesson !== null) {
+          setPane('lesson');
+          if (onWidenLesson !== null) {
+            try { onWidenLesson(); } catch (error) { /* 撑不宽不影响上课 */ }
+          }
+          return;
+        }
+        if (lessonNode !== null) { startLesson(lessonNode); return; }
+        setPane('lesson');
+      };
+
+      return h('div', { className: 'sa-focus-chat-inner', 'data-sa-focus-chat-inner': true },
+        // ---- 头部（2026-12-03 A 卡 4.5）：[标题] [模型胶囊] [会话胶囊] [⋯] ----
+        // 原来这里是一排 28px 小按钮 + 原生 <select>（「丑的根源」就是那个 select）。
+        // 现在三个胶囊/菜单都只画一次，浮层按 open 状态切显隐 —— 列表本身常驻，
+        // 这样「点外面/ Esc 关闭」不涉及重建，测试也能直接点到某一项。
+        h('div', { className: 'sa-focus-chat-head', ref: headRef, 'data-sa-focus-head': true },
+          h('strong', { className: 'sa-focus-chat-title', title: headTitle }, headTitle),
+          h('button', {
+            type: 'button',
+            className: 'sa-fh-chip',
+            'data-sa-chip': 'model',
+            'aria-haspopup': 'listbox',
+            'aria-expanded': modelOpen === true,
+            'aria-label': `选择模型（当前 ${model}）`,
+            title: `选这次对话用的模型（当前 ${model}）`,
+            onClick: () => { setModelOpen((value) => value !== true); setSessionOpen(false); setMoreOpen(false); },
           },
-            renaming
-              ? h('span', { className: 'sa-asst-rename' },
-                  h('input', {
-                    type: 'text',
-                    value: renameDraft,
-                    autoFocus: true,
-                    'aria-label': '会话新标题',
-                    onChange: (event) => setRenameDraft(String(event?.target?.value ?? '')),
-                    onKeyDown: (event) => {
-                      if (event.key === 'Enter') { event.preventDefault(); commitRename(item.id); }
-                      else if (event.key === 'Escape') { setRenamingId(''); setRenameDraft(''); }
-                    },
-                  }),
-                  h('button', { className: 'sa-btn primary', type: 'button', onClick: () => commitRename(item.id) }, '存'),
-                  h('button', { className: 'sa-btn', type: 'button', onClick: () => { setRenamingId(''); setRenameDraft(''); } }, '取消'),
-                )
-              : h('span', {
-                  className: 'sa-asst-item-title',
-                  title: '点开这条会话',
-                  onClick: () => openSession(item.id),
-                }, item.title),
-            renaming
-              ? null
-              : h('span', { className: 'sa-asst-item-meta' }, `${item.messageCount} 条`),
-            renaming
-              ? null
-              : h('span', { className: 'sa-asst-item-acts' },
-                  h('button', {
-                    className: 'sa-btn', type: 'button', title: '改名',
-                    onClick: (event) => { event.stopPropagation(); setRenamingId(item.id); setRenameDraft(item.title); },
-                  }, '改名'),
-                  item.archived === true
-                    ? h('button', {
-                        className: 'sa-btn', type: 'button', title: '取消归档，放回列表',
-                        onClick: (event) => { event.stopPropagation(); toggleArchive(item.id, false); },
-                      }, '取消归档')
-                    : h('button', {
-                        className: 'sa-btn', type: 'button', title: '归档（只隐藏，不删磁盘，可切回）',
-                        onClick: (event) => { event.stopPropagation(); toggleArchive(item.id, true); },
-                      }, '归档'),
-                ),
-          );
-        });
-        return h('div', { className: 'sa-asst-list', 'data-sa-focus-list': true },
-          h('div', { className: 'sa-asst-list-foot' },
-            h('button', { className: 'sa-btn', type: 'button', onClick: startNewSession }, '＋ 新会话'),
-            h('label', { style: { marginLeft: 'auto', cursor: 'pointer' } },
+            h(AssistHeadIcon, { name: 'cpu' }),
+            h('span', { className: 'sa-fh-chip-text' }, model),
+            h(AssistHeadIcon, { name: 'chevron-down' })),
+          h('button', {
+            type: 'button',
+            className: 'sa-fh-chip',
+            'data-sa-chip': 'session',
+            // 这根胶囊就是原来的「当前会话条」：标题 + 条数，点了才展开列表。
+            'data-sa-focus-bar': true,
+            'aria-haspopup': 'listbox',
+            'aria-expanded': sessionOpen === true,
+            'aria-label': `切换会话（当前 ${sessionTitle}）`,
+            title: `我的会话（当前 ${sessionTitle}）`,
+            onClick: () => { setSessionOpen((value) => value !== true); setModelOpen(false); setMoreOpen(false); },
+          },
+            h(AssistHeadIcon, { name: 'chat' }),
+            h('span', { className: 'sa-fh-chip-text', title: sessionTitle }, sessionTitle),
+            h(AssistHeadIcon, { name: 'chevron-down' })),
+          h('button', {
+            type: 'button',
+            className: 'sa-btn sa-fh-more',
+            'data-sa-open-menu': true,
+            'aria-haspopup': 'menu',
+            'aria-expanded': moreOpen === true,
+            'aria-label': '更多',
+            title: '更多：新会话 / 历史会话 / 收起面板',
+            onClick: () => { setMoreOpen((value) => value !== true); setModelOpen(false); setSessionOpen(false); },
+          }, h(AssistHeadIcon, { name: 'more' })),
+          // 模型浮层：搜索框 + 每项一行 + 选中项打勾（数据仍来自 /assistant/models，不新增接口）
+          h('div', {
+            className: 'sa-fh-pop',
+            'data-sa-pop': 'model',
+            role: 'listbox',
+            'aria-label': '模型列表',
+            style: modelOpen === true ? undefined : { display: 'none' },
+          },
+            h('input', {
+              className: 'sa-input sa-fh-pop-search',
+              type: 'text',
+              value: modelQuery,
+              placeholder: '搜模型',
+              'aria-label': '搜模型',
+              onChange: (event) => setModelQuery(String(event?.target?.value ?? '')),
+            }),
+            filteredModels.length === 0 ? h('div', { className: 'sa-fh-pop-empty' }, '没有匹配的模型') : null,
+            filteredModels.map((item) => h('button', {
+              key: `sa-fh-model-${item.id}`,
+              type: 'button',
+              className: 'sa-fh-pop-item',
+              'data-sa-model': item.id,
+              'data-active': item.id === model ? 'true' : 'false',
+              'aria-selected': item.id === model ? 'true' : 'false',
+              onClick: () => { setModel(item.id); setModelOpen(false); setModelQuery(''); },
+            },
+              h('span', { className: 'sa-fh-check' }, item.id === model ? '✓' : ''),
+              h('span', { className: 'sa-fh-pop-text' }, item.id))),
+          ),
+          // 会话浮层：顶部「新会话」一行，其余每项两行（标题 + 条数/相对时间）
+          h('div', {
+            className: 'sa-fh-pop',
+            'data-sa-pop': 'session',
+            'aria-label': '会话列表',
+            style: sessionOpen === true ? undefined : { display: 'none' },
+          },
+            h('button', {
+              type: 'button',
+              className: 'sa-fh-pop-item',
+              'data-sa-new-session': true,
+              title: '新会话',
+              'aria-label': '新会话',
+              onClick: () => { setSessionOpen(false); startNewSession(); },
+            }, h(AssistHeadIcon, { name: 'plus' }), h('span', { className: 'sa-fh-pop-text' }, '新会话')),
+            renderSessionRows(),
+            sessions.length === 0 ? h('div', { className: 'sa-fh-pop-empty' }, '还没有会话，发一句话就会自动建一条。') : null,
+            sessionError !== '' ? h('div', { className: 'sa-fh-pop-empty' }, sessionError) : null,
+            h('label', { className: 'sa-fh-pop-empty', style: { cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' } },
               h('input', {
                 type: 'checkbox',
                 checked: includeArchived,
                 onChange: (event) => setIncludeArchived(event?.target?.checked === true),
-                style: { marginRight: '4px' },
               }),
-              '显示已归档',
-            ),
+              '显示已归档'),
           ),
-          rows.length === 0
-            ? h('div', { className: 'sa-asst-list-empty' }, '还没有会话，发一句话就会自动建一条。')
-            : rows,
-          sessionError !== ''
-            ? h('div', { className: 'sa-asst-list-empty', style: { color: 'var(--dsw-alias-state-error-primary)' } }, sessionError)
-            : null,
-        );
-      };
-
-      return h('div', { className: 'sa-focus-chat-inner', 'data-sa-focus-chat-inner': true },
-        h('div', { className: 'sa-focus-chat-head' },
-          h('strong', null, '学习助手'),
-          // 收起按钮在头部右侧：头顶已经让出宿主顶栏（--sa-focus-chat-top），点得到
-          h('button', {
-            type: 'button',
-            className: 'sa-btn',
-            'data-sa-hide': 'right',
-            'aria-label': '隐藏右栏',
-            title: '隐藏右栏（隐藏后点右侧浮标恢复）',
-            onClick: () => onHide(),
-          }, '收起 ⟩'),
+          // 「⋯」菜单：新会话 / 历史会话 / 收起面板（面板里没有独立主题状态，所以不放「主题」项）
+          h('div', {
+            className: 'sa-fh-menu',
+            'data-sa-menu': true,
+            role: 'menu',
+            'aria-label': '更多操作',
+            style: moreOpen === true ? undefined : { display: 'none' },
+          },
+            h('button', {
+              type: 'button', className: 'sa-fh-menu-item', role: 'menuitem',
+              'data-sa-chat': 'new', title: '新会话', 'aria-label': '新会话',
+              onClick: () => { setMoreOpen(false); startNewSession(); },
+            }, h(AssistHeadIcon, { name: 'plus' }), h('span', null, '新会话')),
+            h('button', {
+              type: 'button', className: 'sa-fh-menu-item', role: 'menuitem',
+              'data-sa-chat': 'sessions', title: '历史会话', 'aria-label': '历史会话',
+              'aria-expanded': sessionOpen === true,
+              onClick: () => { setMoreOpen(false); setSessionOpen(true); },
+            }, h(AssistHeadIcon, { name: 'list' }), h('span', null, '历史会话')),
+            h('button', {
+              type: 'button', className: 'sa-fh-menu-item', role: 'menuitem',
+              'data-sa-hide': 'right', title: '收起面板', 'aria-label': '收起面板',
+              onClick: () => onHide(),
+            }, h(AssistHeadIcon, { name: 'chevron-down' }), h('span', null, '收起面板')),
+          ),
         ),
-        h('div', { className: 'sa-focus-chat-tools' },
-          h('select', {
-            className: 'sa-input sa-focus-chat-model',
-            'aria-label': '选择模型',
-            title: '选这次对话用的模型（选项来自网关的模型清单）',
-            'data-sa-chat-model': true,
-            value: model,
-            disabled: busy,
-            onChange: (event) => setModel(String(event?.target?.value ?? FOCUS_CHAT_MODEL_DEFAULT)),
-          }, models.map((item) => h('option', { key: `sa-focus-model-${item.id}`, value: item.id }, item.id))),
+        // ---- 分段条（卡 4.3）：聊天 / 上课；<300px 退化成两个图标 ----
+        h('div', { className: 'sa-focus-seg', role: 'tablist', 'aria-label': '聊天 / 上课' },
           h('button', {
-            type: 'button', className: 'sa-btn', title: '新会话', 'aria-label': '新会话',
-            'data-sa-chat': 'new', onClick: startNewSession,
-          }, '＋'),
+            type: 'button', role: 'tab', className: 'sa-focus-seg-item', 'data-sa-pane-tab': 'chat',
+            'aria-selected': pane === 'chat' ? 'true' : 'false', title: '回到聊天',
+            onClick: () => choosePane('chat'),
+          },
+            h(AssistHeadIcon, { name: 'chat' }), h('span', { className: 'sa-focus-seg-label' }, '聊天')),
           h('button', {
-            type: 'button', className: 'sa-btn', title: '我的会话', 'aria-label': '我的会话',
-            'aria-expanded': sessionsShown === true, 'data-sa-chat': 'sessions',
-            onClick: () => setSessionsShown((value) => value !== true),
-          }, '会话'),
+            type: 'button', role: 'tab', className: 'sa-focus-seg-item', 'data-sa-pane-tab': 'lesson',
+            'aria-selected': pane === 'lesson' ? 'true' : 'false',
+            'data-empty': lesson === null ? 'true' : 'false',
+            title: lesson === null ? '开一节课（没选知识点就先挑一个）' : `继续上：${String(lesson.name ?? '')}`,
+            onClick: () => choosePane('lesson'),
+          },
+            h(AssistHeadIcon, { name: 'play' }), h('span', { className: 'sa-focus-seg-label' }, '上课')),
         ),
         modelsNote !== '' ? h('div', { className: 'sa-focus-chat-note', role: 'status' }, modelsNote) : null,
-        sessionsShown ? renderSessionList() : renderSessionBarCurrent(),
+        // ---- 聊天视图（常驻，切到上课时只 display:none：消息与草稿都不丢）----
+        h('div', {
+          className: 'sa-focus-chat-chat',
+          'data-sa-pane': 'chat',
+          style: pane === 'lesson' ? { display: 'none' } : undefined,
+        },
         h('div', {
           className: 'sa-focus-chat-log',
           ref: logRef,
@@ -14901,6 +15300,32 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             }, busy ? '思考中…' : '发送'),
           ),
         ),
+        ),
+        // ---- 上课视图（常驻）：没开课就是选点列表，开了课就是课件本体 ----
+        // 课件组件**不卸载**，只随 pane 隐藏 —— 切回聊天再切回来，屏号与已答选项原样还在。
+        h('div', {
+          className: 'sa-focus-chat-lesson',
+          'data-sa-pane': 'lesson',
+          style: pane === 'chat' ? { display: 'none' } : undefined,
+        },
+          lesson !== null
+            ? h(LessonOverlay, {
+              key: `focus-lesson-${String(lesson.id ?? '')}`,
+              node: lesson,
+              // 只有真在上课这一屏时才吃 Esc/←/→，藏在聊天后面时不许抢键
+              active: pane === 'lesson',
+              // 「换一节」= 清掉当前这节 → 上课视图退回选点列表（同一屏里挑别的内容）
+              onSwitch: () => { setLesson(null); setPickerQuery(''); },
+              onClose: () => setPane('chat'),
+              onFinished: () => {
+                setPane('chat');
+                if (onLessonFinished !== null) {
+                  try { onLessonFinished(); } catch (error) { /* 记完成绩刷不刷新都不打断 */ }
+                }
+              },
+            })
+            : renderLessonPicker(),
+        ),
       );
     }
 
@@ -14956,6 +15381,43 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           h('path', { d: 'M16.7 16.7l1.7 1.7' }),
           h('path', { d: 'M18.4 5.6l-1.7 1.7' }),
           h('path', { d: 'M7.3 16.7l-1.7 1.7' }),
+        );
+      }
+      // 2026-12-03 A 卡（头部胶囊 / 分段）：仍全部手写路径，线宽与上面几个一致。
+      // more = ⋯（更多菜单）；cpu = 模型胶囊；chat = 会话胶囊；play = 「上课」分段；
+      // file = 选点列表的「最近学过」；shuffle 不用了但留个位置给后面的卡。
+      if (name === 'more') {
+        return h('svg', common,
+          h('circle', { cx: 5.5, cy: 12, r: 1.4 }),
+          h('circle', { cx: 12, cy: 12, r: 1.4 }),
+          h('circle', { cx: 18.5, cy: 12, r: 1.4 }),
+        );
+      }
+      if (name === 'cpu') {
+        return h('svg', common,
+          h('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2.5 }),
+          h('path', { d: 'M9.5 6v-2.4' }),
+          h('path', { d: 'M14.5 6v-2.4' }),
+          h('path', { d: 'M9.5 18v2.4' }),
+          h('path', { d: 'M14.5 18v2.4' }),
+          h('path', { d: 'M6 9.5h-2.4' }),
+          h('path', { d: 'M6 14.5h-2.4' }),
+          h('path', { d: 'M18 9.5h2.4' }),
+          h('path', { d: 'M18 14.5h2.4' }),
+        );
+      }
+      if (name === 'chat') {
+        return h('svg', common,
+          h('path', { d: 'M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6.5l-4.5 3.6v-3.6h-0.5a2 2 0 0 1-2-2z' }),
+        );
+      }
+      if (name === 'play') {
+        return h('svg', common, h('path', { d: 'M8.5 5.5l10 6.5-10 6.5z' }));
+      }
+      if (name === 'file') {
+        return h('svg', common,
+          h('path', { d: 'M6 3.8h8.5l3.5 3.6v12.8h-12z' }),
+          h('path', { d: 'M14.2 3.9v3.8h3.8' }),
         );
       }
       // 缺省：向下箭头（收起）
@@ -16290,11 +16752,20 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           normalizeModels: normalizeChatModels,
           mapSessionMessages,
           pickProposal: pickAssistantProposal,
+          relativeTime: chatRelativeTime,
+          lessonCandidates,
           panel: FocusChatPanel,
         },
         probeRightTab: ProbeRightTab,
-        // 上课（2026-12-02）：分屏状态机 / 判分 / 浮层组件交给测试，渲染细节不必靠截图
-        lesson: { step: lessonStep, score: lessonScore, letter: lessonLetter, table: lessonTableNodes, overlay: LessonOverlay },
+        // 上课（2026-12-02）：分屏状态机 / 判分 / 视图组件交给测试，渲染细节不必靠截图
+        lesson: {
+          step: lessonStep,
+          score: lessonScore,
+          letter: lessonLetter,
+          table: lessonTableNodes,
+          candidates: lessonCandidates,
+          overlay: LessonOverlay,
+        },
         parseWeeks,
         isWeekActive,
         currentTeachingWeek,

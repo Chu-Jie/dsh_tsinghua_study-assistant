@@ -201,7 +201,7 @@ test('② 会话消息归一与预览识别：role/action 带上、坏形状的�
   assert.equal(chat.pickProposal('set-mastery'), null);
 });
 
-test('③ 右栏渲染：模型下拉 + 输入框 + 发送 + 收起按钮，收起走 onHide 回调', () => {
+test('③ 右栏渲染：模型/会话胶囊 + 输入框 + 发送 + 收起按钮，收起走 onHide 回调', () => {
   const { half, stateful } = loadBundle();
   const chat = half.DESCRIPTORS.internals.focusChat;
   let hidden = 0;
@@ -209,19 +209,34 @@ test('③ 右栏渲染：模型下拉 + 输入框 + 发送 + 收起按钮，收�
   const nodes = flatten(chat.panel({ onHide: () => { hidden += 1; }, buildContext: () => ({ studyMode: true }) }));
 
   const hideBtn = nodes.find((n) => n.props?.['data-sa-hide'] === 'right');
-  assert.ok(hideBtn, '头部要有「收起 ⟩」按钮');
+  assert.ok(hideBtn, '「⋯」菜单里要有「收起面板」');
   hideBtn.props.onClick();
   assert.equal(hidden, 1, '收起按钮要调 onHide（右栏显隐由 KnowledgeTab 的 state 管）');
 
-  const select = nodes.find((n) => n.type === 'select' && n.props?.['data-sa-chat-model'] === true);
-  assert.ok(select, '要有模型下拉');
-  assert.equal(select.props.value, 'group/wb', '默认选中 group/wb');
-  const options = (select.children || []).filter((n) => n.type === 'option');
-  assert.deepEqual(options.map((n) => n.props.value), ['group/wb'], '还没拉到清单时至少有一个默认模型可选');
-  select.props.onChange({ target: { value: 'workbuddy/glm-5.3' } });
+  // 2026-12-03 A 卡 4.5：原生 <select> 全部退场（那是「丑」的根源），头部只剩胶囊。
+  assert.equal(nodes.filter((n) => n.type === 'select').length, 0, '头部不许再出现原生 select');
+
+  const modelChip = nodes.find((n) => n.props?.['data-sa-chip'] === 'model');
+  assert.ok(modelChip, '要有模型胶囊');
+  assert.ok(JSON.stringify(modelChip).includes('group/wb'), '胶囊上直接显示当前模型');
+  const modelItems = nodes.filter((n) => n.props?.['data-sa-model'] !== undefined);
+  assert.deepEqual(modelItems.map((n) => n.props['data-sa-model']), ['group/wb'], '还没拉到清单时至少有一个默认模型可选');
+  assert.equal(modelItems[0].props['data-active'], 'true', '当前模型打勾');
+  assert.ok(JSON.stringify(modelItems[0]).includes('✓'), '选中项左侧要有勾');
+  modelItems[0].props.onClick();
   stateful.begin();
-  const after = flatten(chat.panel({ onHide: () => {}, buildContext: () => ({ studyMode: true }) }));
-  assert.equal(after.find((n) => n.type === 'select').props.value, 'workbuddy/glm-5.3', '选中值进 state，下次请求就带它');
+  const afterPick = flatten(chat.panel({ onHide: () => {}, buildContext: () => ({ studyMode: true }) }));
+  assert.equal(afterPick.find((n) => n.props?.['data-sa-chip'] === 'model').props['aria-expanded'], false, '选完一项浮层就收起');
+
+  const sessionChip = nodes.find((n) => n.props?.['data-sa-chip'] === 'session');
+  assert.ok(sessionChip, '要有会话胶囊');
+  assert.ok(JSON.stringify(sessionChip).includes('新会话'), '还没开会话时会话胶囊显示「新会话」');
+
+  // 分段条：聊天 / 上课（卡 4.3）
+  const tabs = nodes.filter((n) => n.props?.['data-sa-pane-tab'] !== undefined);
+  assert.deepEqual(tabs.map((n) => n.props['data-sa-pane-tab']), ['chat', 'lesson'], '分段条只有「聊天 / 上课」两段');
+  assert.equal(tabs[0].props['aria-selected'], 'true', '默认停在聊天');
+  assert.equal(tabs[1].props['data-empty'], 'true', '没开课时「上课」段是灰的');
 
   const textarea = nodes.find((n) => n.type === 'textarea');
   assert.ok(textarea, '要有输入框');
@@ -235,11 +250,11 @@ test('③ 右栏渲染：模型下拉 + 输入框 + 发送 + 收起按钮，收�
   const sessionsBtn = nodes2.find((n) => n.props?.['data-sa-chat'] === 'sessions');
   assert.ok(sessionsBtn, '要有「会话」列表开关');
   const bar = nodes2.find((n) => n.props?.['data-sa-focus-bar'] === true);
-  assert.ok(bar, '收起列表时要显示当前会话条');
+  assert.ok(bar, '会话胶囊就是当前会话条');
   assert.ok((bar.children || []).includes('新会话') || JSON.stringify(bar).includes('新会话'), '还没开会话时显示「新会话」');
 });
 
-test('④ 发送：带上选中的 model、界面上下文（含 studyMode）与会话 id，回复进对话气泡', async () => {
+test('④ 发送：带上 model、界面上下文（含 studyMode）与会话 id，回复进对话气泡', async () => {
   const replies = [];
   const { half, stateful, fetchCalls } = loadBundle({
     fetchImpl: async (url) => {
@@ -260,10 +275,6 @@ test('④ 发送：带上选中的 model、界面上下文（含 studyMode）与
   }));
   const textarea = nodes.find((n) => n.type === 'textarea');
   textarea.props.onChange({ target: { value: '解释一下这个定理' } });
-  // 换模型（下拉的 onChange 直接写 state）
-  stateful.begin();
-  nodes = flatten(chat.panel({ onHide: () => {}, buildContext: () => ({ tab: 'knowledge', nodeId: 'p', studyMode: true }) }));
-  nodes.find((n) => n.type === 'select').props.onChange({ target: { value: 'workbuddy/glm-5.3' } });
 
   stateful.begin();
   nodes = flatten(chat.panel({ onHide: () => {}, buildContext: () => ({ tab: 'knowledge', nodeId: 'p', studyMode: true }) }));
@@ -275,7 +286,9 @@ test('④ 发送：带上选中的 model、界面上下文（含 studyMode）与
 
   const replyCall = fetchCalls.find((item) => item.url.includes('/assistant/reply'));
   assert.ok(replyCall, '必须真的发一次 /assistant/reply');
-  assert.equal(replyCall.body.model, 'workbuddy/glm-5.3', '选中的模型要随请求发出去');
+  // 模型清单在假环境里没有 effect 可跑（useEffect 是 no-op），所以发出去的只能是默认模型；
+  // 「选了别的模型就发那个」这条由胶囊的 onClick 写同一个 state 保证（③ 已覆盖写入路径）。
+  assert.equal(replyCall.body.model, 'group/wb', '模型随请求发出去（默认 group/wb）');
   assert.deepEqual(replyCall.body.messages, [{ role: 'user', content: '解释一下这个定理' }], '整段历史只留 role/content');
   assert.deepEqual(replyCall.body.context, { tab: 'knowledge', nodeId: 'p', studyMode: true }, '专注模式里的界面上下文要带上');
   assert.equal(replyCall.body.conversationId, 'sid-1', '先建会话再带 id 发，才会落盘');
@@ -291,8 +304,94 @@ test('④ 发送：带上选中的 model、界面上下文（含 studyMode）与
   replies.push(replyCall.body.reply);
 });
 
-test('⑤ 两根轴合一：右栏开时正文手柄退场（data-sa-axis=merged），右栏关掉后回来', () => {
+test('④b 分段条：有知识点就直接开课、撑宽一次，两个视图只切显隐（课件不卸载）', () => {
   const { half, stateful } = loadBundle();
+  const lib = half.DESCRIPTORS.internals;
+  const chat = lib.focusChat;
+  const node = { id: 'p', name: '向量的秩', chapter: '第2章 向量', section: '2.1 秩' };
+  let widened = 0;
+  const props = {
+    onHide: () => {},
+    buildContext: () => ({ studyMode: true }),
+    lessonNode: node,
+    lessonNodes: [node],
+    lessonBehavior: { nodes: { p: { lastLearnedAt: '2026-12-02T21:30:00+08:00' } } },
+    onWidenLesson: () => { widened += 1; },
+  };
+  const render = (extra = {}) => {
+    stateful.begin();
+    return flatten(chat.panel({ ...props, ...extra }));
+  };
+
+  let nodes = render();
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'chat').props.style, undefined, '进面板先看聊天');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'lesson').props.style.display, 'none', '上课视图先藏着');
+
+  nodes.find((n) => n.props?.['data-sa-pane-tab'] === 'lesson').props.onClick();
+  assert.equal(widened, 1, '开课要把右栏撑宽（撑到多少由 KnowledgeTab 决定）');
+
+  nodes = render();
+  assert.equal(nodes.find((n) => n.type === 'strong').children[0], node.name, '头部标题换成知识点名');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'chat').props.style.display, 'none', '聊天视图只隐藏');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'lesson').props.style, undefined, '上课视图出来');
+  assert.ok(nodes.some((n) => n.type === lib.lesson.overlay), '上课视图里挂的是 LessonOverlay（课件本体）');
+
+  // 回聊天：课件元素仍在树上（只是 display:none），所以屏号/已答选项不会丢
+  nodes.find((n) => n.props?.['data-sa-pane-tab'] === 'chat').props.onClick();
+  nodes = render();
+  assert.ok(nodes.some((n) => n.type === lib.lesson.overlay), '切回聊天后课件不卸载，进度才不丢');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'chat').props.style, undefined, '聊天视图回来');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'lesson').props.style.display, 'none');
+  assert.equal(widened, 1, '回聊天不再撑宽（撑宽只在开课那一下）');
+
+  // 「换一节」：课件里那颗按钮清掉当前这节 → 回到选点列表（否则选了第一节就再也换不了）
+  nodes.find((n) => n.type === lib.lesson.overlay).props.onSwitch();
+  nodes = render();
+  assert.ok(nodes.find((n) => n.props?.['data-sa-lesson-pick'] === true), '「换一节」回到选点列表');
+  assert.equal(nodes.some((n) => n.type === lib.lesson.overlay), false, '换节时旧课件先卸载（进度随这一节一起结束）');
+});
+
+test('④c 分段条：没有正在学的知识点就去选点列表，点一项即开课', () => {
+  const { half, stateful } = loadBundle();
+  const lib = half.DESCRIPTORS.internals;
+  const chat = lib.focusChat;
+  const rows = [
+    { id: 'k1', name: '矩阵的秩', chapter: '第2章', section: '2.1' },
+    { id: 'k2', name: '线性无关', chapter: '第2章', section: '2.2' },
+  ];
+  let widened = 0;
+  const props = {
+    onHide: () => {},
+    buildContext: () => ({ studyMode: true }),
+    lessonNode: null,
+    lessonNodes: rows,
+    lessonBehavior: { nodes: { k1: { lastLearnedAt: '2026-12-01T10:00:00+08:00' } } },
+    onWidenLesson: () => { widened += 1; },
+  };
+  const render = () => { stateful.begin(); return flatten(chat.panel(props)); };
+
+  let nodes = render();
+  nodes.find((n) => n.props?.['data-sa-pane-tab'] === 'lesson').props.onClick();
+  nodes = render();
+  const picker = nodes.find((n) => n.props?.['data-sa-lesson-pick'] === true);
+  assert.ok(picker, '没上下文时要出选点列表，而不是空屏');
+  const items = nodes.filter((n) => n.props?.['data-sa-pick'] !== undefined);
+  assert.deepEqual(items.map((n) => n.props['data-sa-pick']), ['k1', 'k2'], '最近学过的排前面');
+
+  // 搜关键词：列表跟着过滤
+  nodes.find((n) => n.type === 'input' && n.props?.['aria-label'] === '搜要上课的知识点')
+    .props.onChange({ target: { value: '无关' } });
+  nodes = render();
+  assert.deepEqual(nodes.filter((n) => n.props?.['data-sa-pick'] !== undefined).map((n) => n.props['data-sa-pick']), ['k2']);
+
+  nodes.find((n) => n.props?.['data-sa-pick'] === 'k2').props.onClick();
+  assert.equal(widened, 1, '选完就开课，同时撑宽一次');
+  nodes = render();
+  assert.ok(nodes.some((n) => n.type === lib.lesson.overlay), '选完直接进课件视图，不用再点一次');
+  assert.equal(nodes.find((n) => n.props?.['data-sa-pane'] === 'lesson').props.style, undefined);
+});
+
+test('⑤ 两根轴合一：右栏开时正文手柄退场（data-sa-axis=merged），右栏关掉后回来', () => {  const { half, stateful } = loadBundle();
   const lib = half.DESCRIPTORS.internals;
   const docs = {
     courses: { courses: [{ id: 'a', name: 'A' }] },

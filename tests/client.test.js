@@ -4707,7 +4707,7 @@ test('上课：finish 只置标记，成绩由 lessonScore 单独算（未答的
   assert.equal(lib.lesson.letter(9), '?', '超出 6 个选项给 ?，不要 undefined');
 });
 
-test('上课：浮层首帧是「正在备课」而不是白屏，且不借 iframe / 学习模式', () => {
+test('上课：首帧是「正在备课」而不是白屏，且不借 iframe / 学习模式 / 全屏遮罩', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
   const markup = createFakeServer().renderToStaticMarkup({
     __el: true,
@@ -4723,11 +4723,14 @@ test('上课：浮层首帧是「正在备课」而不是白屏，且不借 ifra
   const overlayBlock = source.slice(source.indexOf('function LessonOverlay'), source.indexOf('function KnowledgeTab'));
   assert.ok(overlayBlock.length > 0);
   assert.equal(overlayBlock.includes('iframe'), false, '硬约束：课件不许用 iframe 渲染');
-  assert.equal(overlayBlock.includes('data-study-mode'), false, '硬约束：上课浮层与学习模式平级，不借 data-study-mode');
-  assert.ok(overlayBlock.includes("role: 'dialog'"), '浮层要有 dialog 语义');
-  assert.ok(overlayBlock.includes("'sa-les-mask'") && overlayBlock.includes('position:fixed') === false, '浮层结构类要在（fixed 由 CSS 管）');
-  assert.ok(source.includes("'开一节课'"), '知识点详解上要有「开一节课」入口按钮');
-  assert.ok(source.includes('.sa-les-mask{position:fixed'), '浮层必须 fixed 盖住整个学习台，而不是挤在 reader-pane 里');
+  assert.equal(overlayBlock.includes('data-study-mode'), false, '硬约束：上课与学习模式平级，不借 data-study-mode');
+  assert.ok(overlayBlock.includes("'sa-les-pane'"), '2026-12-03 A 卡：课件本体是面板里的视图（sa-les-pane）');
+  assert.equal(overlayBlock.includes('sa-les-mask'), false, '2026-12-03 A 卡：全屏遮罩整建制退场');
+  assert.equal(overlayBlock.includes("'aria-modal'"), false, '不再是模态对话框，不再抢焦点/盖页面');
+  // 2026-12-03 A 卡：入口搬进右侧学习助手面板（分段条），知识点详解上不再留按钮
+  assert.equal(source.includes("'开一节课'"), false, '详解卡上的「开一节课」按钮已删除（入口只剩面板）');
+  assert.equal(source.includes('.sa-les-mask{position:fixed'), false, '页面里不许再有 fixed 全屏遮罩（本卡第一验收点）');
+  assert.ok(source.includes("'data-sa-pane-tab': 'lesson'"), '右栏分段条要有「上课」这一段');
 });
 
 test('上课：Markdown 表格渲染成 table，不把竖线露在正文里；解析不出就退回段落', () => {
@@ -4740,4 +4743,54 @@ test('上课：Markdown 表格渲染成 table，不把竖线露在正文里；�
   const fallback = lib.lesson.table('这不是表格，只是一句话。', 'fb');
   assert.ok(Array.isArray(fallback) && fallback.length > 0, '解析不出表格也不能整屏空掉');
   assert.equal(fallback.some((node) => node?.type === 'table'), false);
+});
+
+test('上课：选点列表按「最近学过」倒序，有关键词按名字/章节筛，空数据不抛', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = [
+    { id: 'k1', name: '矩阵的秩', chapter: '第2章 线性代数', section: '2.1 秩', subsection: '定义' },
+    { id: 'k2', name: '线性无关', chapter: '第2章 线性代数', section: '2.2 线性无关', subsection: '判定' },
+    { id: 'k3', name: '布尔代数', chapter: '第3章 逻辑', section: '3.1 布尔代数', subsection: '基本运算' },
+    null,
+    { name: '缺 id 的脏数据' },
+  ];
+  const behavior = {
+    nodes: {
+      k1: { lastLearnedAt: '2026-11-28T09:00:00+08:00' },
+      k3: { lastLearnedAt: '2026-12-02T21:30:00+08:00' },
+      k2: { lastLearnedAt: 'bad-time' },
+    },
+  };
+
+  // 空查询：先给「最近学过的」（k3 比 k1 新），学过的不足 10 个就按网络顺序补齐
+  const recent = lib.lesson.candidates(nodes, behavior, '', 20);
+  // vm 里造出来的数组原型不同，先落成本地数组再逐项比
+  assert.deepEqual(Array.from(recent, (item) => item.id), ['k3', 'k1', 'k2'], '按 lastLearnedAt 倒序；坏时间戳不算学过');
+  assert.equal(lib.lesson.candidates(nodes, behavior, '', 10)[0].id, 'k3', '10 个上限也不影响第一条');
+
+  // 没有行为数据：不空着，按网络原顺序给
+  assert.deepEqual(Array.from(lib.lesson.candidates(nodes, null, '', 3), (item) => item.id), ['k1', 'k2', 'k3']);
+
+  // 关键词：名字 / 章 / 节 / 小节都算，不分大小写；null 与缺 id 的脏数据一律剔掉
+  assert.deepEqual(Array.from(lib.lesson.candidates(nodes, behavior, '秩', 9), (item) => item.id), ['k1'], '名字能搜到');
+  assert.deepEqual(Array.from(lib.lesson.candidates(nodes, behavior, '3.1', 9), (item) => item.id), ['k3'], '节号能搜到');
+  assert.deepEqual(Array.from(lib.lesson.candidates(nodes, behavior, '  线性  ', 9), (item) => item.id), ['k1', 'k2'], '前置/尾随空格不影响');
+  assert.equal(lib.lesson.candidates(nodes, behavior, '不存在的词', 9).length, 0, '搜不到就是空列表，不硬塞');
+  assert.deepEqual(Array.from(lib.lesson.candidates(null, behavior, '', 10)), [], '没用节点也不许抛');
+});
+
+test('聊天：会话浮层里的相对时间只吃字符串，坏值一律空串', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const now = new Date('2026-12-03T12:00:00+08:00').getTime();
+  const rel = (text) => lib.focusChat.relativeTime(text, now);
+
+  assert.equal(rel(''), '', '没有时间就不显示');
+  assert.equal(rel(null), '', 'null 不抛');
+  assert.equal(rel('不是时间'), '', '解析不了就空串，别显示 NaN');
+  assert.equal(rel('2026-12-03T11:59:40+08:00'), '刚刚');
+  assert.equal(rel('2026-12-03T11:20:00+08:00'), '40 分钟前');
+  assert.equal(rel('2026-12-03T07:00:00+08:00'), '5 小时前');
+  assert.equal(rel('2026-12-02T09:00:00+08:00'), '昨天');
+  assert.equal(rel('2026-11-25T09:00:00+08:00'), '8 天前');
+  assert.equal(rel('2026-01-05T09:00:00+08:00'), '2026-01-05', '超过 30 天给日期');
 });
