@@ -2690,17 +2690,20 @@ window.__ModuleLoader__.load({
     // 上课：分屏状态机（纯函数，测试直接调；组件只负责画）
     // ---------------------------------------------------------------------
     /**
-     * 一节课的分屏状态：`{index, total, answers, showResult, startedAt, finished}`。
+     * 一节课的分屏状态：`{index, total, answers, showResult, revealed, picks, startedAt, finished}`。
      *
      * action：
      *   - `'next'` / `'prev'`：翻屏（越界夹住，不绕回）；
      *   - `'finish'`：标记上完（成绩由调用方另算）；
-     *   - `{type:'answer', option, index?}`：答某屏的某个选项（`index` 缺省=当前屏）。
+     *   - `{type:'answer', option, index?}`：答某屏的某个选项（`index` 缺省=当前屏）；
+     *   - `{type:'reveal', option, index?}`：先问后讲那一屏「选了某个猜想」→ 展开正文（v2 新增）。
      *
-     * 三条口径（与任务卡 ⑥.3 一致）：
+     * 四条口径：
      *   1. **答错也允许进下一屏**，但记录的就是错的那个下标；
      *   2. **一屏只收第一次作答**（重复点不改答案，也不刷新反馈）；
-     *   3. 永远返回新对象，不改入参 —— 测试可以直接拿旧 state 对比。
+     *   3. `ask` 的选项**不判对错、不计分**，只记在 `picks`（用来回显「你选了：X」），
+     *      `revealed` 一旦为真就永远展开（回头再看也还是讲过的样子）；
+     *   4. 永远返回新对象，不改入参 —— 测试可以直接拿旧 state 对比。
      */
     function lessonStep(state, action) {
       const base = state !== null && typeof state === 'object' ? state : {};
@@ -2708,32 +2711,45 @@ window.__ModuleLoader__.load({
       const index = Number.isInteger(base.index) ? Math.max(0, Math.min(Math.max(total - 1, 0), base.index)) : 0;
       const answers = { ...(base.answers !== null && typeof base.answers === 'object' ? base.answers : {}) };
       const showResult = { ...(base.showResult !== null && typeof base.showResult === 'object' ? base.showResult : {}) };
+      const revealed = { ...(base.revealed !== null && typeof base.revealed === 'object' ? base.revealed : {}) };
+      const picks = { ...(base.picks !== null && typeof base.picks === 'object' ? base.picks : {}) };
       const type = typeof action === 'string' ? action : action?.type;
+      const keep = { ...base, index, answers, showResult, revealed, picks };
 
       if (type === 'next') {
-        return { ...base, index: Math.min(index + 1, Math.max(total - 1, 0)), answers, showResult };
+        return { ...keep, index: Math.min(index + 1, Math.max(total - 1, 0)) };
       }
       if (type === 'prev') {
-        return { ...base, index: Math.max(0, index - 1), answers, showResult };
+        return { ...keep, index: Math.max(0, index - 1) };
       }
       if (type === 'finish') {
-        return { ...base, index, answers, showResult, finished: true };
+        return { ...keep, finished: true };
       }
       if (type === 'answer') {
         const screenIndex = Number.isInteger(action?.index) ? action.index : index;
         const option = action?.option;
-        if (screenIndex < 0 || screenIndex >= total) return { ...base, index, answers, showResult };
-        if (!Number.isInteger(option) || option < 0) return { ...base, index, answers, showResult };
+        if (screenIndex < 0 || screenIndex >= total) return keep;
+        if (!Number.isInteger(option) || option < 0) return keep;
         const key = String(screenIndex);
         if (Object.prototype.hasOwnProperty.call(answers, key)) {
           // 已经答过：锁住第一次选择（否则来回点能把错题刷成对题）
-          return { ...base, index, answers, showResult };
+          return keep;
         }
-        answers[key] = option;
-        showResult[key] = true;
-        return { ...base, index, answers, showResult };
+        return { ...keep, answers: { ...answers, [key]: option }, showResult: { ...showResult, [key]: true } };
       }
-      return { ...base, index, answers, showResult };
+      if (type === 'reveal') {
+        const screenIndex = Number.isInteger(action?.index) ? action.index : index;
+        const option = action?.option;
+        if (screenIndex < 0 || screenIndex >= total) return keep;
+        const key = String(screenIndex);
+        if (revealed[key] === true) return keep;
+        return {
+          ...keep,
+          revealed: { ...revealed, [key]: true },
+          picks: Number.isInteger(option) && option >= 0 ? { ...picks, [key]: option } : picks,
+        };
+      }
+      return keep;
     }
 
     /** 一节课的成绩：答对几题 / 共几题 / 实际答了几题。 */
@@ -2782,6 +2798,314 @@ window.__ModuleLoader__.load({
           h('thead', null, headRow),
           h('tbody', null, ...bodyRows)),
       ];
+    }
+
+    /** 「可视化」标题：按 kind 说人话（不再一律写「可视化」）。 */
+    function lessonVisualLabel(kind) {
+      const map = { formula: '公式', table: '对照表', diagram: '结构图', chart: '数量图', plot: '曲线图' };
+      return map[String(kind ?? '')] ?? '可视化';
+    }
+
+    /**
+     * 可视化按 kind 分派（2026-12-03 v2）。
+     *
+     * v1 只有 `table` 走分支，其余全当 Markdown 渲染 —— 于是 `list` 变成项目符号堆、
+     * `formula` 只剩一行公式。现在 diagram/chart/plot 各自画真图（CSS 盒 / 内联 SVG），
+     * 未知 kind 直接不画，不再拿内容糊一屏。
+     */
+    function lessonVisualNodes(visual, keyPrefix) {
+      const kind = String(visual?.kind ?? '');
+      if (kind === 'table') return lessonTableNodes(String(visual.content ?? ''), keyPrefix);
+      if (kind === 'diagram') return lessonDiagramNodes(visual?.data, keyPrefix);
+      if (kind === 'chart') return lessonChartNodes(visual?.data, keyPrefix);
+      if (kind === 'plot') return lessonPlotNodes(visual?.data, keyPrefix);
+      if (kind === 'formula') {
+        return [h('div', { key: `${keyPrefix}-f`, className: 'sa-les-formula' },
+          ...analysisBlockNodes(String(visual?.content ?? ''), keyPrefix))];
+      }
+      return [];
+    }
+
+    /**
+     * 结构图：两列交错的流程框 + 直角连线。
+     *
+     * 纯 CSS 盒（绝对定位的 div），**不拼字符串、不用 innerHTML**；
+     * 连线是竖段 + 横段的 L 形，不写旋转角度（窄到 280px 也不会算歪）。
+     */
+    function lessonDiagramNodes(data, key) {
+      const nodes = Array.isArray(data?.nodes) ? data.nodes.slice(0, 8) : [];
+      const edges = Array.isArray(data?.edges) ? data.edges.slice(0, 10) : [];
+      const pitch = 76;
+      if (nodes.length === 0) {
+        return [h('div', { key: `${key}-empty`, className: 'sa-les-figure-empty' }, '这一屏的结构图没有节点')];
+      }
+      const pos = {};
+      nodes.forEach((node, i) => {
+        pos[String(node.id)] = { lane: i % 2, row: i, left: i % 2 === 0 ? 3 : 51 };
+      });
+      const lines = [];
+      edges.forEach((edge, i) => {
+        const from = pos[String(edge.from)];
+        const to = pos[String(edge.to)];
+        if (from === undefined || to === undefined) return;
+        const fromX = from.lane === 0 ? 27 : 75;
+        const toX = to.lane === 0 ? 27 : 75;
+        const y1 = from.row * pitch + 54;
+        const y2 = to.row * pitch + 26;
+        const top = Math.min(y1, y2);
+        const height = Math.abs(y2 - y1);
+        if (height > 0) {
+          lines.push(h('div', {
+            key: `${key}-v${i}`,
+            className: 'sa-les-dg-line',
+            style: { left: `${fromX}%`, top: `${top}px`, height: `${height}px` },
+          }));
+        }
+        if (fromX !== toX) {
+          lines.push(h('div', {
+            key: `${key}-h${i}`,
+            className: 'sa-les-dg-line',
+            style: { left: `${Math.min(fromX, toX)}%`, top: `${y2}px`, width: `${Math.abs(toX - fromX)}%` },
+          }));
+        }
+        lines.push(h('span', {
+          key: `${key}-a${i}`,
+          className: 'sa-les-dg-arrow',
+          style: { left: `${toX}%`, top: `${y2 - 8}px` },
+        }, y2 >= y1 ? '▾' : '▴'));
+        const label = String(edge.label ?? '').trim();
+        if (label !== '') {
+          lines.push(h('span', {
+            key: `${key}-l${i}`,
+            className: 'sa-les-dg-edge-label',
+            style: { left: `${Math.min(fromX, toX)}%`, top: `${y2 - 17}px` },
+          }, label));
+        }
+      });
+      return [h('div', { key, className: 'sa-les-diagram', style: { height: `${nodes.length * pitch}px` } },
+        ...lines,
+        ...nodes.map((node, i) => h('div', {
+          key: `n-${String(node.id ?? i)}`,
+          className: `sa-les-dg-node${i % 2 === 1 ? ' is-alt' : ''}`,
+          style: { left: `${i % 2 === 0 ? 3 : 51}%`, top: `${i * pitch}px` },
+        }, String(node.label ?? node.id ?? ''))))];
+    }
+
+    /** 数字标签的短格式：别把 0.30000000000000004 画到图上。 */
+    function lessonFigureNumber(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return '';
+      return String(Math.abs(n) >= 1000 ? Math.round(n) : Math.round(n * 100) / 100);
+    }
+
+    /** 数量图：内联 SVG 柱/折线，数值与轴标签直接标在图内（不做下方图例）。 */
+    function lessonChartNodes(data, key) {
+      const labels = Array.isArray(data?.labels) ? data.labels.slice(0, 8) : [];
+      const values = Array.isArray(data?.values) ? data.values.slice(0, 8).map(Number) : [];
+      if (labels.length < 2 || values.length !== labels.length || values.some((value) => !Number.isFinite(value))) {
+        return [h('div', { key: `${key}-empty`, className: 'sa-les-figure-empty' }, '这一屏的数量图没有可画的数据')];
+      }
+      const W = 240;
+      const H = 152;
+      const padL = 30;
+      const padR = 10;
+      const padT = 16;
+      const padB = 36;
+      const innerW = W - padL - padR;
+      const innerH = H - padT - padB;
+      const maxV = Math.max(...values, 0);
+      const minV = Math.min(...values, 0);
+      const span = maxV - minV === 0 ? 1 : maxV - minV;
+      const yOf = (value) => padT + innerH - ((value - minV) / span) * innerH;
+      const step = innerW / labels.length;
+      const baseY = yOf(minV);
+      const nodes = [
+        h('line', { key: `${key}-ax`, className: 'sa-les-chart-axis', x1: padL, y1: padT, x2: padL, y2: baseY }),
+        h('line', { key: `${key}-ay`, className: 'sa-les-chart-axis', x1: padL, y1: baseY, x2: padL + innerW, y2: baseY }),
+      ];
+      if (String(data.type) === 'line') {
+        nodes.push(h('polyline', {
+          key: `${key}-poly`,
+          className: 'sa-les-chart-line',
+          points: values.map((value, i) => `${padL + step * (i + 0.5)},${yOf(value)}`).join(' '),
+        }));
+        values.forEach((value, i) => {
+          nodes.push(h('circle', {
+            key: `${key}-dot${i}`,
+            className: 'sa-les-chart-dot',
+            cx: padL + step * (i + 0.5),
+            cy: yOf(value),
+            r: 2.6,
+          }));
+        });
+      } else {
+        values.forEach((value, i) => {
+          const top = yOf(value);
+          const barWidth = step * 0.56;
+          nodes.push(h('rect', {
+            key: `${key}-bar${i}`,
+            className: 'sa-les-chart-bar',
+            x: padL + step * i + (step - barWidth) / 2,
+            y: top,
+            width: barWidth,
+            height: Math.max(1, baseY - top),
+          }));
+        });
+      }
+      values.forEach((value, i) => {
+        nodes.push(h('text', {
+          key: `${key}-val${i}`,
+          className: 'sa-les-figure-value',
+          x: padL + step * (i + 0.5),
+          y: yOf(value) - 5,
+          textAnchor: 'middle',
+        }, lessonFigureNumber(value)));
+      });
+      nodes.push(h('text', {
+        key: `${key}-max`,
+        className: 'sa-les-figure-text',
+        x: padL - 4,
+        y: padT + 8,
+        textAnchor: 'end',
+      }, lessonFigureNumber(maxV)));
+      nodes.push(h('text', {
+        key: `${key}-min`,
+        className: 'sa-les-figure-text',
+        x: padL - 4,
+        y: baseY + 2,
+        textAnchor: 'end',
+      }, lessonFigureNumber(minV)));
+      // x 标签两排交错：窄栏 280px 时 11px 字号，同排隔一个放，避免互相压住
+      labels.forEach((label, i) => {
+        nodes.push(h('text', {
+          key: `${key}-lab${i}`,
+          className: 'sa-les-figure-text',
+          x: padL + step * (i + 0.5),
+          y: baseY + 16 + (i % 2) * 13,
+          textAnchor: 'middle',
+        }, String(label)));
+      });
+      return [h('svg', {
+        key,
+        className: 'sa-les-figure',
+        viewBox: `0 0 ${W} ${H}`,
+        role: 'img',
+        'aria-label': '数量图',
+      }, ...nodes)];
+    }
+
+    /** 曲线图：内联 SVG 折线，x/y 轴标签画在图内。 */
+    function lessonPlotNodes(data, key) {
+      const points = Array.isArray(data?.points)
+        ? data.points.filter((point) => Array.isArray(point) && point.length >= 2).slice(0, 60)
+        : [];
+      if (points.length < 2) {
+        return [h('div', { key: `${key}-empty`, className: 'sa-les-figure-empty' }, '这一屏的曲线没有可画的点')];
+      }
+      const W = 240;
+      const H = 150;
+      const padL = 30;
+      const padR = 10;
+      const padT = 18;
+      const padB = 30;
+      const innerW = W - padL - padR;
+      const innerH = H - padT - padB;
+      const xs = points.map((point) => Number(point[0]));
+      const ys = points.map((point) => Number(point[1]));
+      if (xs.some((value) => !Number.isFinite(value)) || ys.some((value) => !Number.isFinite(value))) {
+        return [h('div', { key: `${key}-empty`, className: 'sa-les-figure-empty' }, '这一屏的曲线坐标不是数字')];
+      }
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      const spanX = maxX - minX === 0 ? 1 : maxX - minX;
+      const spanY = maxY - minY === 0 ? 1 : maxY - minY;
+      const xOf = (value) => padL + ((value - minX) / spanX) * innerW;
+      const yOf = (value) => padT + innerH - ((value - minY) / spanY) * innerH;
+      const nodes = [
+        h('line', { key: `${key}-ax`, className: 'sa-les-chart-axis', x1: padL, y1: padT, x2: padL, y2: padT + innerH }),
+        h('line', { key: `${key}-ay`, className: 'sa-les-chart-axis', x1: padL, y1: padT + innerH, x2: padL + innerW, y2: padT + innerH }),
+        h('polyline', {
+          key: `${key}-poly`,
+          className: 'sa-les-chart-line',
+          points: points.map((point) => `${xOf(Number(point[0])).toFixed(2)},${yOf(Number(point[1])).toFixed(2)}`).join(' '),
+        }),
+      ];
+      if (points.length <= 20) {
+        points.forEach((point, i) => {
+          nodes.push(h('circle', {
+            key: `${key}-dot${i}`,
+            className: 'sa-les-chart-dot',
+            cx: xOf(Number(point[0])),
+            cy: yOf(Number(point[1])),
+            r: 2,
+          }));
+        });
+      }
+      nodes.push(h('text', {
+        key: `${key}-ymax`,
+        className: 'sa-les-figure-text',
+        x: padL - 4,
+        y: padT + 6,
+        textAnchor: 'end',
+      }, lessonFigureNumber(maxY)));
+      nodes.push(h('text', {
+        key: `${key}-ymin`,
+        className: 'sa-les-figure-text',
+        x: padL - 4,
+        y: padT + innerH + 2,
+        textAnchor: 'end',
+      }, lessonFigureNumber(minY)));
+      nodes.push(h('text', {
+        key: `${key}-xmin`,
+        className: 'sa-les-figure-text',
+        x: padL,
+        y: padT + innerH + 14,
+        textAnchor: 'start',
+      }, lessonFigureNumber(minX)));
+      nodes.push(h('text', {
+        key: `${key}-xmax`,
+        className: 'sa-les-figure-text',
+        x: padL + innerW,
+        y: padT + innerH + 14,
+        textAnchor: 'end',
+      }, lessonFigureNumber(maxX)));
+      const xLabel = String(data?.xLabel ?? '').trim();
+      const yLabel = String(data?.yLabel ?? '').trim();
+      if (xLabel !== '') {
+        nodes.push(h('text', {
+          key: `${key}-xlab`,
+          className: 'sa-les-figure-text',
+          x: padL + innerW / 2,
+          y: padT + innerH + 26,
+          textAnchor: 'middle',
+        }, xLabel));
+      }
+      if (yLabel !== '') {
+        nodes.push(h('text', {
+          key: `${key}-ylab`,
+          className: 'sa-les-figure-text',
+          x: 2,
+          y: padT - 6,
+          textAnchor: 'start',
+        }, yLabel));
+      }
+      return [h('svg', {
+        key,
+        className: 'sa-les-figure',
+        viewBox: `0 0 ${W} ${H}`,
+        role: 'img',
+        'aria-label': '曲线图',
+      }, ...nodes)];
+    }
+
+    /** 一屏的「换个说法」历史：缓存里没有就当空数组（`retells` 是可选字段）。 */
+    function lessonRetellsOf(screen) {
+      return Array.isArray(screen?.retells)
+        ? screen.retells.filter((item) => item !== null && typeof item === 'object'
+          && typeof item.body === 'string' && item.body.trim() !== '')
+        : [];
     }
 
     // ---------------------------------------------------------------------
@@ -3388,6 +3712,43 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-les-visual-label{display:block;font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:2px}
 .sa-les-table{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.5}
 .sa-les-table th,.sa-les-table td{border:1px solid var(--dsw-alias-border-l1);padding:5px 7px;text-align:left;vertical-align:top}
+/* v2 真图：结构图用 CSS 盒 + 直角连线，数量图/曲线图用内联 SVG（零依赖、无 innerHTML）。
+   图表里的标签一律画在图内（不做下方图例）；窄栏 280px 时字号 11px 起，挤就错开排两行。 */
+.sa-les-figure{display:block;width:100%;max-width:320px;height:auto;margin:4px 0 2px}
+.sa-les-figure-text{font-size:11px;fill:var(--dsw-alias-label-secondary)}
+.sa-les-figure-value{font-size:11px;fill:var(--dsw-alias-label-primary)}
+.sa-les-figure-empty{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.sa-les-chart-axis{stroke:var(--dsw-alias-border-l2);stroke-width:1}
+.sa-les-chart-bar{fill:var(--dsw-alias-brand-primary);opacity:.82}
+.sa-les-chart-line{stroke:var(--dsw-alias-brand-primary);stroke-width:1.8;fill:none}
+.sa-les-chart-dot{fill:var(--dsw-alias-brand-primary)}
+.sa-les-diagram{position:relative;width:100%;max-width:340px}
+.sa-les-dg-node{position:absolute;z-index:2;display:block;width:46%;box-sizing:border-box;min-height:44px;padding:7px 8px;font-size:12px;line-height:1.35;text-align:center;border:1px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.sa-les-dg-node.is-alt{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.sa-les-dg-line{position:absolute;z-index:1;width:1px;height:1px;background:var(--dsw-alias-border-l2)}
+.sa-les-dg-arrow{position:absolute;z-index:3;font-size:11px;line-height:1;color:var(--dsw-alias-label-caption);transform:translate(-50%,-50%)}
+.sa-les-dg-edge-label{position:absolute;z-index:3;padding:0 3px;font-size:11px;line-height:1.2;white-space:nowrap;color:var(--dsw-alias-label-caption);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-sm,6px);transform:translate(-50%,-100%)}
+/* 先问后讲：没点之前只给问题和选项，正文不提前泄露 */
+.sa-les-ask{margin:10px 0 12px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-2)}
+.sa-les-ask-q{font-weight:640;line-height:1.6;margin-bottom:8px}
+.sa-les-ask-opts{display:flex;flex-direction:column}
+.sa-les-ask-hint{margin-top:6px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.sa-les-ask-pick{margin:0 0 8px;font-size:12.5px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.sa-les-ask-pick b{color:var(--dsw-alias-label-primary);font-weight:650}
+/* 换个说法：历史卡片 + 底部文字按钮，原文永远不丢 */
+.sa-les-retell{margin:14px 0 4px;padding-top:10px;border-top:1px dashed var(--dsw-alias-border-l1)}
+.sa-les-retell-btn{appearance:none;padding:3px 2px;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12px;line-height:1.5;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.sa-les-retell-btn:hover{color:var(--dsw-alias-label-primary)}
+.sa-les-retell-form{display:flex;flex-direction:column;gap:6px}
+.sa-les-retell-input{width:100%;box-sizing:border-box;min-height:56px;padding:6px 8px;resize:vertical;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:1.5}
+.sa-les-retell-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sa-les-retell-meta{font-size:11px;line-height:1.4;color:var(--dsw-alias-label-caption)}
+.sa-les-retell-warn{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
+.sa-les-retell-on{padding:4px 10px 6px;font-size:12px;line-height:1.5;color:var(--dsw-alias-brand-primary)}
+.sa-les-retell-card{margin:10px 0;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+.sa-les-retell-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px}
+.sa-les-retell-item{padding:8px 10px;border-top:1px dashed var(--dsw-alias-border-l1);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.sa-les-retell-acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:4px}
 .sa-les-check{margin:14px 0 6px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2)}
 .sa-les-q{font-weight:640;line-height:1.6;margin-bottom:8px}
 .sa-les-opt{display:block;width:100%;text-align:left;margin:6px 0;padding:8px 10px;line-height:1.5}
@@ -10475,8 +10836,16 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       'lesson-unavailable': '备课通道没通（超时 / 限流 / 网络），稍后重试。',
       'assistant-timeout': '备课超时了，重试一次通常能过。',
       'lesson-invalid': '模型这次输出的课不合格（屏数或小题不完整），重试一次。',
+      'lesson-truncated': '这节课太长，一次没写完（输出被截断），重试一次。',
       'lesson-write-failed': '课备好了但没写进缓存，检查一下磁盘空间。',
       'bad-seconds': '这节课的时长不对，没法记账。',
+      // v2「换个说法」：还没备过课 / 限频 / 参数不对
+      'lesson-not-cached': '这一课还没备好（或还是旧版），先重新生成一次。',
+      'retell-too-frequent': '同一屏 30 秒内最多重讲 3 次，稍等一下再试。',
+      'bad-screen-index': '屏号不对，翻回那一屏再试。',
+      'bad-complaint': '「哪儿没讲清」最多 120 字，短一点。',
+      'retell-empty': '模型这次没给出可用的讲法，再点一次。',
+      'retell-truncated': '这次没讲完（输出被截断），再点一次「换个说法」。',
     };
 
     function LessonOverlay({ node, onClose, onFinished, active = true, onSwitch = null }) {
@@ -10490,10 +10859,20 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         total: 0,
         answers: {},
         showResult: {},
+        revealed: {},
+        picks: {},
         startedAt: Date.now(),
         finished: false,
       });
       const [run, setRun] = useState(null);
+      // 「没讲清，换个说法」（v2）：每屏的历史、展开状态、输入框、正在替换成哪一条
+      const [retells, setRetells] = useState({});
+      const [retellShow, setRetellShow] = useState({});
+      const [retellOpen, setRetellOpen] = useState(false);
+      const [retellText, setRetellText] = useState('');
+      const [retellBusy, setRetellBusy] = useState(false);
+      const [retellError, setRetellError] = useState('');
+      const [replaced, setReplaced] = useState({});
       const abortRef = useRef(null);
       const mountedRef = useRef(true);
 
@@ -10509,15 +10888,29 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const applyLesson = (next) => {
         if (!mountedRef.current) return;
         const nextScreens = Array.isArray(next?.screens) ? next.screens : [];
+        // 缓存里可能带上次的「换个说法」（`retells` 是可选字段）：打开就能看见历史
+        const initialRetells = {};
+        nextScreens.forEach((item, screenIndex) => {
+          const list = lessonRetellsOf(item);
+          if (list.length > 0) initialRetells[String(screenIndex)] = list;
+        });
         setLesson(next);
         setStep({
           index: 0,
           total: nextScreens.length,
           answers: {},
           showResult: {},
+          revealed: {},
+          picks: {},
           startedAt: Date.now(),
           finished: false,
         });
+        setRetells(initialRetells);
+        setReplaced({});
+        setRetellShow({});
+        setRetellOpen(false);
+        setRetellText('');
+        setRetellError('');
         setPhase('ready');
       };
 
@@ -10603,6 +10996,42 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 
       const choose = (option) => setStep((prev) => lessonStep(prev, { type: 'answer', option, index }));
       const go = (direction) => setStep((prev) => lessonStep(prev, direction));
+      // 「先问后讲」：选了某个猜想才展开正文（不判对错，只回显「你选了：X」）
+      const revealAsk = (option) => setStep((prev) => lessonStep(prev, { type: 'reveal', option, index }));
+
+      /**
+       * 请求一次「换个说法」。
+       *
+       * 结果由服务端写进授课缓存（每屏最多 5 条），这里只负责把它显示出来；
+       * **绝不覆盖 `screen.body`** —— 替换只在当次显示层生效，原文永远还在。
+       */
+      const submitRetell = async () => {
+        if (retellBusy) return;
+        const key = String(index);
+        setRetellBusy(true);
+        setRetellError('');
+        try {
+          const result = await postStudy('/lesson/retell', { nodeId, screenIndex: index, complaint: retellText });
+          if (result?.ok !== true) {
+            const reason = LESSON_ERROR_TEXT[result?.error] ?? result?.detail ?? result?.error ?? `HTTP ${result?.status ?? '?'}`;
+            throw new Error(reason);
+          }
+          const list = Array.isArray(result.retells)
+            ? result.retells
+            : lessonRetellsOf({ retells: [result.retell] });
+          if (!mountedRef.current) return;
+          setRetells((prev) => ({ ...prev, [key]: list }));
+          // 刚返回的这一条先替上去：用户点「换个说法」就是想立刻看到新讲法
+          setReplaced((prev) => ({ ...prev, [key]: Math.max(0, list.length - 1) }));
+          setRetellShow((prev) => ({ ...prev, [key]: true }));
+          setRetellOpen(false);
+          setRetellText('');
+        } catch (failure) {
+          if (mountedRef.current) setRetellError(String(failure?.message ?? failure));
+        } finally {
+          if (mountedRef.current) setRetellBusy(false);
+        }
+      };
 
       const finish = async () => {
         if (phase === 'saving') return;
@@ -10684,6 +11113,21 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       } else if (screen !== null) {
         const goals = index === 0 && Array.isArray(lesson?.goals) ? lesson.goals : [];
         const options = Array.isArray(screen.check?.options) ? screen.check.options : [];
+        // v2「先问后讲」：这一屏有没有问、问过没有、选了哪一个
+        const ask = screen.ask !== null && typeof screen.ask === 'object' && String(screen.ask.question ?? '') !== ''
+          ? screen.ask
+          : null;
+        const askOptions = ask !== null && Array.isArray(ask.options) ? ask.options : [];
+        const key = String(index);
+        const isRevealed = ask === null || step.revealed?.[key] === true;
+        const pick = ask !== null && Number.isInteger(step.picks?.[key]) ? step.picks[key] : null;
+        // 「换个说法」历史：以本地 state 为准（刚请求回来的那条还没进 lesson 对象）
+        const history = Array.isArray(retells[key]) ? retells[key] : lessonRetellsOf(screen);
+        const current = Number.isInteger(replaced[key]) && history[replaced[key]] !== undefined ? replaced[key] : null;
+        // ⚠ 只换「这次显示」：screen.body 是课件原文，一个字节都不改
+        const shownBody = current !== null ? String(history[current].body ?? screen.body) : screen.body;
+        const showHistory = retellShow[key] === true;
+        const visualNodes = isRevealed ? lessonVisualNodes(screen.visual, `les-visual-${index}`) : [];
         // 第 3 问选的是「成绩落盘」：重开这节课时，第一屏要能看见上次对几题、什么时候上的
         const lastRun = index === 0 ? lesson?.lastRun : null;
         const lastRunValid = lastRun !== null && lastRun !== undefined
@@ -10697,25 +11141,67 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               : at.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
           } catch (error) { lastRunWhen = ''; }
         }
-        body = h('div', { className: 'sa-les-screen' },
-          h('div', { className: 'sa-les-kicker' }, `第 ${index + 1} / ${total} 屏`),
-          h('h3', { className: 'sa-les-title' }, screen.title),
-          goals.length > 0
-            ? h('div', { className: 'sa-les-goals' }, ...goals.map((goal, i) => h('span', { key: i, className: 'sa-les-goal' }, goal)))
-            : null,
-          lastRunValid
-            ? h('div', { className: 'sa-les-lastrun' },
-              `上次：${lastRun.checks.correct}/${lastRun.checks.total} 题答对${lastRunWhen !== '' ? ` · ${lastRunWhen}` : ''}`)
-            : null,
-          h('div', { className: 'sa-les-text' }, ...analysisBlockNodes(screen.body, `les-body-${index}`)),
-          screen.visual?.kind !== 'none' && String(screen.visual?.content ?? '') !== ''
-            ? h('div', { className: 'sa-les-visual' },
-              h('span', { className: 'sa-les-visual-label' }, '可视化'),
-              ...(screen.visual.kind === 'table'
-                ? lessonTableNodes(screen.visual.content, `les-visual-${index}`)
-                : analysisBlockNodes(screen.visual.content, `les-visual-${index}`)))
-            : null,
-          h('div', { className: 'sa-les-check' },
+
+        const askBlock = ask !== null && isRevealed !== true
+          ? h('div', { className: 'sa-les-ask', 'data-sa-les-ask': true },
+            h('div', { className: 'sa-les-ask-q' }, String(ask.question ?? '')),
+            h('div', { className: 'sa-les-ask-opts' }, ...askOptions.map((option, optionIndex) => h('button', {
+              key: optionIndex,
+              type: 'button',
+              className: 'sa-btn sa-les-opt',
+              onClick: () => revealAsk(optionIndex),
+            }, `${lessonLetter(optionIndex)}. ${option}`))),
+            String(ask.hint ?? '') !== ''
+              ? h('div', { className: 'sa-les-ask-hint' }, `提示：${ask.hint}`)
+              : null,
+            h('div', { className: 'sa-les-ask-hint' }, '先猜一下，选哪个都行 —— 选完再往下看。'))
+          : null;
+
+        const pickLine = ask !== null && isRevealed === true && pick !== null && askOptions[pick] !== undefined
+          ? h('div', { className: 'sa-les-ask-pick' }, '你选了：', h('b', null, String(askOptions[pick])))
+          : null;
+
+        const retellCard = isRevealed && history.length > 0
+          ? h('div', { className: 'sa-les-retell-card' },
+            h('div', { className: 'sa-les-retell-head' },
+              h('button', {
+                type: 'button',
+                className: 'sa-les-retell-btn',
+                'aria-expanded': showHistory === true ? 'true' : 'false',
+                onClick: () => setRetellShow((prev) => ({ ...prev, [key]: showHistory !== true })),
+              }, `上次的换个说法（${history.length} 条）${showHistory === true ? ' · 收起' : ''}`),
+              current !== null
+                ? h('button', {
+                  type: 'button',
+                  className: 'sa-les-retell-btn',
+                  onClick: () => setReplaced((prev) => ({ ...prev, [key]: null })),
+                }, '恢复原文')
+                : null),
+            current !== null
+              ? h('div', { className: 'sa-les-retell-on' }, `正在显示第 ${current + 1} 条说法（原文没改，随时能恢复）`)
+              : null,
+            showHistory === true
+              ? history.map((item, itemIndex) => h('div', { key: itemIndex, className: 'sa-les-retell-item' },
+                h('div', { className: 'sa-les-retell-meta' },
+                  `第 ${itemIndex + 1} 条${String(item.complaint ?? '') !== '' ? ` · 你说：${item.complaint}` : ''}`),
+                h('div', null, String(item.body ?? '')),
+                h('div', { className: 'sa-les-retell-acts' },
+                  itemIndex === current
+                    ? h('button', {
+                      type: 'button',
+                      className: 'sa-les-retell-btn',
+                      onClick: () => setReplaced((prev) => ({ ...prev, [key]: null })),
+                    }, '恢复原文')
+                    : h('button', {
+                      type: 'button',
+                      className: 'sa-les-retell-btn',
+                      onClick: () => setReplaced((prev) => ({ ...prev, [key]: itemIndex })),
+                    }, '用这条替换正文'))))
+              : null)
+          : null;
+
+        const checkBlock = isRevealed
+          ? h('div', { className: 'sa-les-check' },
             h('div', { className: 'sa-les-q' }, screen.check.question),
             ...options.map((option, optionIndex) => h('button', {
               key: optionIndex,
@@ -10728,7 +11214,68 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               ? h('div', { className: `sa-les-feedback ${correct ? 'is-correct' : 'is-wrong'}`, role: 'status' },
                 h('strong', null, correct ? '答对了' : `正确答案是 ${lessonLetter(screen.check.answer)}`),
                 h('div', null, screen.check.explain))
-              : null));
+              : null)
+          : null;
+
+        // 「没讲清，换个说法」：每屏底部一个不起眼的文字按钮，点开才出现输入框
+        const retellControl = isRevealed
+          ? h('div', { className: 'sa-les-retell' },
+            retellOpen
+              ? h('div', { className: 'sa-les-retell-form' },
+                h('textarea', {
+                  className: 'sa-les-retell-input',
+                  value: retellText,
+                  maxLength: 120,
+                  placeholder: '哪儿没讲清？比如「为什么电子一定是从毛皮跑到橡胶棒」',
+                  'aria-label': '哪里没讲清',
+                  onChange: (event) => setRetellText(String(event?.target?.value ?? '')),
+                }),
+                h('div', { className: 'sa-les-retell-row' },
+                  h('button', {
+                    type: 'button',
+                    className: 'sa-btn',
+                    disabled: retellBusy,
+                    onClick: submitRetell,
+                  }, retellBusy ? '正在重讲…' : '换个说法'),
+                  h('button', {
+                    type: 'button',
+                    className: 'sa-btn',
+                    disabled: retellBusy,
+                    onClick: () => { setRetellOpen(false); setRetellError(''); },
+                  }, '算了'),
+                  h('span', { className: 'sa-les-retell-meta' }, '同一屏 30 秒内最多 3 次')))
+              : h('button', {
+                type: 'button',
+                className: 'sa-les-retell-btn',
+                'data-sa-les-retell': true,
+                onClick: () => { setRetellOpen(true); setRetellError(''); },
+              }, '没讲清，换个说法'),
+            retellError !== '' ? h('div', { className: 'sa-les-retell-warn' }, retellError) : null)
+          : null;
+
+        body = h('div', { className: 'sa-les-screen', 'data-sa-les-revealed': isRevealed ? 'true' : 'false' },
+          h('div', { className: 'sa-les-kicker' }, `第 ${index + 1} / ${total} 屏`),
+          h('h3', { className: 'sa-les-title' }, screen.title),
+          goals.length > 0
+            ? h('div', { className: 'sa-les-goals' }, ...goals.map((goal, goalIndex) => h('span', { key: goalIndex, className: 'sa-les-goal' }, goal)))
+            : null,
+          lastRunValid
+            ? h('div', { className: 'sa-les-lastrun' },
+              `上次：${lastRun.checks.correct}/${lastRun.checks.total} 题答对${lastRunWhen !== '' ? ` · ${lastRunWhen}` : ''}`)
+            : null,
+          retellCard,
+          askBlock,
+          pickLine,
+          isRevealed
+            ? h('div', { className: 'sa-les-text' }, ...analysisBlockNodes(shownBody, `les-body-${index}`))
+            : null,
+          isRevealed && visualNodes.length > 0
+            ? h('div', { className: 'sa-les-visual' },
+              h('span', { className: 'sa-les-visual-label' }, lessonVisualLabel(screen.visual?.kind)),
+              ...visualNodes)
+            : null,
+          checkBlock,
+          retellControl);
 
         const percent = total > 0 ? ((index + 1) / total) * 100 : 0;
         footer = h('div', { className: 'sa-les-foot' },
@@ -10744,7 +11291,6 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 onClick: finish,
               }, phase === 'saving' ? '正在记成绩…' : '上完这节课')));
       }
-
       // 2026-12-03 A 卡：这里就是原来那张「全屏卡片」的替代品 —— 不再有 mask / dialog / aria-modal，
       // 只是一个铺满面板内容区的视图（.sa-les-pane）。退出上课走分段条或 Esc，所以不再放右上角 ×。
       return h('div', {
@@ -16757,12 +17303,18 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           panel: FocusChatPanel,
         },
         probeRightTab: ProbeRightTab,
-        // 上课（2026-12-02）：分屏状态机 / 判分 / 视图组件交给测试，渲染细节不必靠截图
+        // 上课（2026-12-02；2026-12-03 v2 加真图与先问后讲）：纯函数/渲染器交给测试，细节不必靠截图
         lesson: {
           step: lessonStep,
           score: lessonScore,
           letter: lessonLetter,
           table: lessonTableNodes,
+          visual: lessonVisualNodes,
+          visualLabel: lessonVisualLabel,
+          diagram: lessonDiagramNodes,
+          chart: lessonChartNodes,
+          plot: lessonPlotNodes,
+          retellsOf: lessonRetellsOf,
           candidates: lessonCandidates,
           overlay: LessonOverlay,
         },

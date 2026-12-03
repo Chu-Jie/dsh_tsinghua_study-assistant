@@ -4655,21 +4655,21 @@ test('v2-B：打开知识点上报行为，改掌握度走「预览 → 确认�
 
 test('上课：lessonStep 翻屏夹住 0~total-1，且不改入参', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
-  const base = { index: 1, total: 6, answers: {}, showResult: {}, startedAt: 1000, finished: false };
+  const base = { index: 1, total: 12, answers: {}, showResult: {}, revealed: {}, picks: {}, startedAt: 1000, finished: false };
 
   const next = lib.lesson.step(base, 'next');
   assert.equal(next.index, 2);
   assert.equal(base.index, 1, '纯函数不能改入参，否则 UI 的旧状态会被悄悄改掉');
   assert.notEqual(next, base, '必须返回新对象');
 
-  assert.equal(lib.lesson.step({ ...base, index: 5 }, 'next').index, 5, '最后一屏再点下一屏不允许绕回第 1 屏');
+  assert.equal(lib.lesson.step({ ...base, index: 11 }, 'next').index, 11, '最后一屏再点下一屏不允许绕回第 1 屏');
   assert.equal(lib.lesson.step({ ...base, index: 0 }, 'prev').index, 0, '第一屏再点上一屏要夹住');
   assert.equal(lib.lesson.step({ ...base, total: 0 }, 'next').index, 0, '空课不能翻出负数/NaN');
 });
 
 test('上课：小题只认第一次作答，答错也记下，且不挡翻屏', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
-  const state = { index: 2, total: 6, answers: {}, showResult: {}, startedAt: 1000, finished: false };
+  const state = { index: 2, total: 12, answers: {}, showResult: {}, revealed: {}, picks: {}, startedAt: 1000, finished: false };
 
   const answered = lib.lesson.step(state, { type: 'answer', option: 3, index: 2 });
   assert.equal(answered.answers['2'], 3);
@@ -4686,6 +4686,26 @@ test('上课：小题只认第一次作答，答错也记下，且不挡翻屏',
   assert.equal(moved.answers['2'], 3);
 });
 
+test('上课：ask 的 reveal 只展开正文、只记第一次猜想，且不计分', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const state = { index: 1, total: 12, answers: {}, showResult: {}, revealed: {}, picks: {}, startedAt: 1000, finished: false };
+
+  const revealed = lib.lesson.step(state, { type: 'reveal', option: 1, index: 1 });
+  assert.equal(revealed.revealed['1'], true, '点过就要展开');
+  assert.equal(revealed.picks['1'], 1);
+  assert.deepEqual(state.revealed, {}, 'reveal 也不能改入参');
+  assert.equal(revealed.answers['1'], undefined, 'ask 不判对错，绝不能写进 answers 影响成绩');
+
+  const second = lib.lesson.step(revealed, { type: 'reveal', option: 0, index: 1 });
+  assert.equal(second.picks['1'], 1, '只记第一次选的那个（用来回显「你选了」）');
+
+  assert.equal(lib.lesson.step(revealed, 'next').revealed['1'], true, '翻走再翻回来也该是展开过的样子');
+  assert.equal(lib.lesson.step(revealed, 'prev').revealed['1'], true);
+
+  const outOfRange = lib.lesson.step(state, { type: 'reveal', option: 0, index: 99 });
+  assert.equal(outOfRange.revealed['99'], undefined, '越界不记');
+});
+
 test('上课：finish 只置标记，成绩由 lessonScore 单独算（未答的题不算对）', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
   const screens = [
@@ -4693,7 +4713,7 @@ test('上课：finish 只置标记，成绩由 lessonScore 单独算（未答的
     { check: { answer: 1 } },
     { check: { answer: 2 } },
   ];
-  const state = { index: 2, total: 3, answers: { 0: 0, 1: 2 }, showResult: { 0: true, 1: true }, startedAt: 1000, finished: false };
+  const state = { index: 2, total: 3, answers: { 0: 0, 1: 2 }, showResult: { 0: true, 1: true }, revealed: {}, picks: {}, startedAt: 1000, finished: false };
 
   const score = lib.lesson.score(state, screens);
   // vm 里造的对象与测试进程不是同一个 Object.prototype，逐字段比而不是整对象 deepEqual
@@ -4743,6 +4763,91 @@ test('上课：Markdown 表格渲染成 table，不把竖线露在正文里；�
   const fallback = lib.lesson.table('这不是表格，只是一句话。', 'fb');
   assert.ok(Array.isArray(fallback) && fallback.length > 0, '解析不出表格也不能整屏空掉');
   assert.equal(fallback.some((node) => node?.type === 'table'), false);
+});
+
+test('上课：结构图用 CSS 盒画节点与直角连线（不拼字符串、不用 innerHTML）', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.lesson.diagram({
+    nodes: [
+      { id: 'n1', label: '摩擦' },
+      { id: 'n2', label: '电子转移' },
+      { id: 'n3', label: '两体带电' },
+    ],
+    edges: [
+      { from: 'n1', to: 'n2', label: '跑过去' },
+      { from: 'n2', to: 'n3', label: '电荷守恒' },
+    ],
+  }, 'dg');
+  assert.equal(Array.isArray(nodes), true);
+  assert.equal(nodes.length, 1, '整张图是一个容器节点');
+
+  const markup = createFakeServer().renderToStaticMarkup({ __el: true, type: 'div', props: {}, children: nodes });
+  assert.match(markup, /<div>摩擦<\/div>/, '节点是盒子里的文字（不是列表项）');
+  assert.match(markup, /<div>电子转移<\/div>/);
+  assert.match(markup, /<span>跑过去<\/span>/, '边上的标签要标在图上');
+  assert.match(markup, /<span>▾<\/span>/, '连线要有方向箭头');
+  assert.equal(markup.includes('<ul'), false, '结构图不许退化成项目符号');
+  assert.equal(markup.includes('<img'), false, '不许拿图片糊弄');
+});
+
+test('上课：数量图是内联 SVG，数值和标签都标在图里（不做下方图例）', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.lesson.chart({ type: 'bar', labels: ['1 位', '2 位', '3 位', '4 位'], values: [0, 1, 1, 2] }, 'ch');
+  const markup = createFakeServer().renderToStaticMarkup({ __el: true, type: 'div', props: {}, children: nodes });
+  assert.match(markup, /<svg/);
+  assert.equal((markup.match(/<rect>/g) ?? []).length, 4, '4 根柱子要真的画出来');
+  assert.equal((markup.match(/<text>/g) ?? []).length >= 6, true, '数值 + 轴标签都在图内');
+  assert.match(markup, /4 位/, '横向标签直接标在图上');
+  assert.equal(markup.includes('<ul'), false, '数量图不许退化成项目符号');
+});
+
+test('上课：曲线图是折线 polyline，轴标签写在图内', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.lesson.plot({
+    points: [[1, 0], [2, 1], [3, 1], [4, 2], [5, 3]],
+    xLabel: '下标 i',
+    yLabel: '秩',
+  }, 'pl');
+  const markup = createFakeServer().renderToStaticMarkup({ __el: true, type: 'div', props: {}, children: nodes });
+  assert.match(markup, /<svg/);
+  assert.match(markup, /<polyline>/);
+  assert.match(markup, /下标 i/);
+});
+
+test('上课：可视化按 kind 分派，未知/none 不硬画；标题说人话', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  assert.ok(lib.lesson.visual({ kind: 'table', content: '| a | b |\n| --- | --- |\n| 1 | 2 |' }, 'v').length > 0);
+  assert.ok(lib.lesson.visual({ kind: 'formula', content: '$q=ne$' }, 'v').length > 0);
+  assert.ok(lib.lesson.visual({ kind: 'diagram', data: { nodes: [{ id: 'a', label: 'A' }], edges: [] } }, 'v').length > 0);
+  assert.deepEqual(Array.from(lib.lesson.visual({ kind: 'none' }, 'v')), [], 'none 不再当 Markdown 画出来');
+  assert.deepEqual(Array.from(lib.lesson.visual({ kind: 'list', content: '- a' }, 'v')), [], 'list 不再走兜底分支');
+  assert.equal(lib.lesson.visualLabel('diagram'), '结构图');
+  assert.equal(lib.lesson.visualLabel('chart'), '数量图');
+  assert.equal(lib.lesson.visualLabel('plot'), '曲线图');
+  assert.equal(lib.lesson.visualLabel('formula'), '公式');
+  assert.equal(lib.lesson.visualLabel('其他'), '可视化');
+});
+
+test('上课：retellsOf 只收有 body 的记录，缺字段不抛', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const kept = lib.lesson.retellsOf({
+    retells: [{ body: '第一种说法' }, { body: '   ' }, { body: 42 }, null, { complaint: '没懂' }, { body: '第二种说法' }],
+  });
+  assert.equal(kept.length, 2, '空/非字符串的记录一律丢掉');
+  assert.equal(kept[0].body, '第一种说法');
+  assert.deepEqual(Array.from(lib.lesson.retellsOf({})), []);
+  assert.deepEqual(Array.from(lib.lesson.retellsOf(null)), []);
+});
+
+test('上课：源码层面守住两条口径 —— 没 reveal 不给正文；换个说法只走 /lesson/retell', () => {
+  const source = fs.readFileSync(CLIENT_FILE, 'utf8');
+  const overlayBlock = source.slice(source.indexOf('function LessonOverlay'), source.indexOf('function KnowledgeTab'));
+  assert.ok(overlayBlock.length > 0);
+  assert.match(overlayBlock, /\? h\('div', \{ className: 'sa-les-text' \}/, '先问后讲：没点选项前不渲染正文');
+  assert.match(overlayBlock, /'\/lesson\/retell'/, '换个说法必须打真正的接口（结果要落盘）');
+  assert.match(overlayBlock, /history\[current\]\.body/, '替换只改当次显示');
+  assert.equal(overlayBlock.includes('screen.body ='), false, '绝不许就地覆盖课件原文');
+  assert.equal(overlayBlock.includes('innerHTML'), false, '课件区不许用 innerHTML');
 });
 
 test('上课：选点列表按「最近学过」倒序，有关键词按名字/章节筛，空数据不抛', () => {

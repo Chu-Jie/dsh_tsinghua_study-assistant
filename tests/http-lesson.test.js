@@ -18,7 +18,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 
 import { createStore } from '../lib/store.js';
-import { createApiHandler, API_PREFIX, REQUEST_HEADER } from '../lib/api.js';
+import { createApiHandler, API_PREFIX, REQUEST_HEADER, callMagpieLong } from '../lib/api.js';
 import { DOC_VERSION } from '../lib/core.js';
 import { makeTempDir, removeTempDir } from './_tmpdir.js';
 
@@ -30,21 +30,55 @@ function makeClock(startIso = '2026-12-02T13:00:00.000Z') {
   };
 }
 
-function makeScreen(index) {
-  return {
-    title: `第 ${index + 1} 屏｜为什么是秩`,
-    body: `这是第 ${index + 1} 屏。秩是前驱个数，不是元素的值；先看位置，再谈内容。`,
-    visual: { kind: 'formula', content: '$r = \\text{前驱个数}$' },
-    check: {
-      question: '秩的定义是什么？',
-      options: ['元素的值', '前驱个数', '数组长度'],
-      answer: 1,
-      explain: '秩按定义是前驱个数。',
-    },
-  };
+const BODY = '这是某一屏的讲稿。先承接上一屏看到的现象：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
+  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值随便改都不动秩；'
+  + '也正因为数的是个数，它永远不可能超过数组长度。把这一条咬住，后面判环、判重都能省一半力气。'
+  + '上课时先别急着记公式，拿一个四个元素的例子手数一遍：第 1 位前面没人记 0，第 2 位前面只有第 1 位记 1，'
+  + '数完再回头看定义，你会发现定义里每个字都在说同一件事——只数前面，不看内容。';
+
+const EXPLAIN = '秩按定义数的是前驱个数，所以改元素值不影响秩；把秩当成元素值会直接误判，按数组长度算也不对，'
+  + '因为长度只说明最多能有几个前驱，不等于这一位真有那么多。';
+
+function makeVisual(index) {
+  const slot = index % 5;
+  if (slot === 0) return { kind: 'formula', content: '$r_i = |\\{j \\mid j < i\\}|$' };
+  if (slot === 1) {
+    return { kind: 'table', content: '| 操作 | 对秩的影响 |\n| --- | --- |\n| 改元素值 | 不变 |\n| 加前驱 | +1 |' };
+  }
+  if (slot === 2) {
+    return {
+      kind: 'diagram',
+      data: {
+        nodes: [{ id: 'n1', label: '下标 i' }, { id: 'n2', label: '数前驱' }, { id: 'n3', label: '得秩' }],
+        edges: [{ from: 'n1', to: 'n2', label: '只看 j<i' }, { from: 'n2', to: 'n3', label: '计数' }],
+      },
+    };
+  }
+  if (slot === 3) {
+    return { kind: 'chart', data: { type: 'bar', labels: ['i=1', 'i=2', 'i=3', 'i=4'], values: [0, 1, 1, 2] } };
+  }
+  return { kind: 'plot', data: { points: [[1, 0], [2, 1], [3, 1], [4, 2], [5, 3]], xLabel: '下标 i', yLabel: '秩' } };
 }
 
-function makeRawLesson(screens = 6) {
+function makeScreen(index) {
+  const screen = {
+    title: `第 ${index + 1} 屏｜为什么是秩`,
+    body: BODY,
+    visual: makeVisual(index),
+    check: {
+      question: '秩的定义是什么？',
+      options: ['元素的值', '前驱个数', '数组长度', '元素的个数'],
+      answer: index % 4,
+      explain: EXPLAIN,
+    },
+  };
+  if (index < 5) {
+    screen.ask = { question: '改了元素的值，秩会变吗？', options: ['会', '不会'], hint: '想想秩数的是个数还是内容' };
+  }
+  return screen;
+}
+
+function makeRawLesson(screens = 12) {
   return {
     version: 1,
     title: '向量的秩：一节课',
@@ -132,7 +166,12 @@ async function startServer(options = {}) {
     logger: { error() {}, info() {}, warn() {} },
     assistantChat: async (input) => {
       calls.push(input);
-      return options.modelOutput ?? { content: `\`\`\`json\n${JSON.stringify(makeRawLesson(6))}\n\`\`\`` };
+      // 「换个说法」的 prompt 带补课口径（system 里写死「更浅」）；备课是另一条 prompt
+      const isRetell = String(input?.messages?.[0]?.content ?? '').includes('更浅');
+      if (isRetell) {
+        return options.retellOutput ?? { content: '{"body":"换个说法：先把数组想成一排人，只看你前面站了几个，别管他们穿什么。"}' };
+      }
+      return options.modelOutput ?? { content: `\`\`\`json\n${JSON.stringify(makeRawLesson(12))}\n\`\`\`` };
     },
     ...options.deps,
   });
@@ -208,7 +247,7 @@ test('GET /lesson/get：非法 id → 400；合法但资料分析里没有 → 4
   }
 });
 
-test('POST /lesson/build：生成一次 → 写 授课缓存/k_demo.json，返回 6 屏课', async () => {
+test('POST /lesson/build：生成一次 → 写 授课缓存/k_demo.json，返回 12 屏课', async () => {
   const server = await startServer();
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
@@ -216,19 +255,21 @@ test('POST /lesson/build：生成一次 → 写 授课缓存/k_demo.json，返�
     const result = await response.json();
     assert.equal(result.ok, true);
     assert.equal(result.cached, false);
-    assert.equal(result.lesson.screens.length, 6);
+    assert.equal(result.lesson.screens.length, 12);
     assert.equal(result.lesson.nodeId, 'k_demo');
+    assert.equal(result.lesson.schemaVersion, 2);
     assert.equal(result.attempts, 1);
     assert.equal(server.calls.length, 1, '头一次必须真的打一次模型');
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
-    assert.equal(file.lesson.screens.length, 6, '缓存里存的是完整课');
-    assert.equal(file.lesson.fingerprint, `${server.point.generatedAt}|${server.point.explain.length}`);
+    assert.equal(file.lesson.screens.length, 12, '缓存里存的是完整课');
+    assert.equal(file.schemaVersion, 2);
+    assert.equal(file.lesson.fingerprint, `2|${server.point.generatedAt}|${server.point.explain.length}`);
 
     const again = await fetch(`${server.baseUrl}/lesson/get?node=k_demo`);
     const cached = await again.json();
     assert.equal(cached.cached, true, '写完之后 get 必须秒开');
-    assert.equal(cached.lesson.screens.length, 6);
+    assert.equal(cached.lesson.screens.length, 12);
   } finally {
     await server.close();
   }
@@ -322,7 +363,7 @@ test('POST /lesson/progress：一次上完 → 时长 / 行为 / 掌握度 / not
       node: 'k_demo',
       seconds: 600,
       completed: true,
-      checks: { total: 6, correct: 5 },
+      checks: { total: 12, correct: 10 },
       mistakes: ['把秩当成元素的值'],
     });
     assert.equal(response.status, 200);
@@ -360,7 +401,7 @@ test('POST /lesson/progress：一次上完 → 时长 / 行为 / 掌握度 / not
       at: '2026-12-02T13:00:00.000Z',
       seconds: 600,
       completed: true,
-      checks: { total: 6, correct: 5 },
+      checks: { total: 12, correct: 10 },
     });
   } finally {
     await server.close();
@@ -374,7 +415,7 @@ test('POST /lesson/progress：<5 秒的碎片不记（与 learning durations 同
       node: 'k_demo',
       seconds: 3,
       completed: false,
-      checks: { total: 6, correct: 2 },
+      checks: { total: 12, correct: 8 },
     });
     assert.equal(response.status, 200);
     const result = await response.json();
@@ -404,5 +445,231 @@ test('POST /lesson/progress：未知 node → 404，一个字节都不写', asyn
     assert.deepEqual(behavior.nodes, {});
   } finally {
     await server.close();
+  }
+});
+
+
+
+test('POST /lesson/retell：备过课才能重讲 → 200，写进 screens[1].retells，/lesson/get 带回', async () => {
+  const server = await startServer();
+  try {
+    await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    const before = await readJsonFile(CACHE_FILE(server.dir));
+    const beforeScreen2 = JSON.stringify(before.lesson.screens[2]);
+    const callsBefore = server.calls.length;
+
+    const response = await jsonPost(`${server.baseUrl}/lesson/retell`, {
+      nodeId: 'k_demo',
+      screenIndex: 1,
+      complaint: '为什么是数前面，不是数后面',
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.match(result.body, /换个说法/, '模型给的那段要原样回给前端');
+    assert.equal(result.screenIndex, 1);
+    assert.equal(result.retells.length, 1);
+    assert.equal(result.retells[0].complaint, '为什么是数前面，不是数后面');
+    assert.equal(result.keep, 5, '前端据此提示「最多留 5 条」');
+    assert.equal(server.calls.length, callsBefore + 1, '重讲要真的打一次模型');
+
+    const file = await readJsonFile(CACHE_FILE(server.dir));
+    const screen = file.lesson.screens[1];
+    assert.equal(screen.retells.length, 1);
+    assert.match(screen.retells[0].body, /换个说法/);
+    assert.equal(JSON.stringify(file.lesson.screens[2]), beforeScreen2, '别的屏一个字节都不许动');
+    assert.equal(screen.body, before.lesson.screens[1].body, '正文绝不能被覆盖');
+    assert.equal(file.lesson.fingerprint, before.lesson.fingerprint, '指纹不许变');
+
+    const got = await (await fetch(`${server.baseUrl}/lesson/get?node=k_demo`)).json();
+    assert.equal(got.cached, true);
+    assert.equal(got.lesson.screens[1].retells.length, 1, '/lesson/get 要带回 retells');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/retell：finish_reason=length → 502 retell-truncated，半截说法不落盘', async () => {
+  const server = await startServer({ retellOutput: { content: '{"body":"换个说法：先把数组想成一排人，只看你前', finishReason: 'length' } });
+  try {
+    await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    const before = await readJsonFile(CACHE_FILE(server.dir));
+
+    const response = await jsonPost(`${server.baseUrl}/lesson/retell`, {
+      nodeId: 'k_demo',
+      screenIndex: 1,
+      complaint: '没听懂',
+    });
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).error, 'retell-truncated');
+
+    const after = await readJsonFile(CACHE_FILE(server.dir));
+    assert.equal(after.lesson.screens[1].retells, undefined, '截断的半句话不许写进缓存');
+    assert.equal(after.updatedAt, before.updatedAt, '文件不该被碰');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/retell：没备过课 / 旧 schema → 404 lesson-not-cached，不打模型', async () => {
+  const server = await startServer();
+  try {
+    const missing = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '没懂' });
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).error, 'lesson-not-cached');
+    assert.equal(server.calls.length, 0);
+
+    const v1 = { version: 1, lesson: { nodeId: 'k_demo', title: '旧课', screens: makeRawLesson(8).screens } };
+    await fs.mkdir(path.dirname(CACHE_FILE(server.dir)), { recursive: true });
+    await fs.writeFile(CACHE_FILE(server.dir), JSON.stringify(v1), 'utf8');
+
+    const stale = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '没懂' });
+    assert.equal(stale.status, 404);
+    const staleResult = await stale.json();
+    assert.equal(staleResult.error, 'lesson-not-cached');
+    assert.match(staleResult.detail, /旧版/, '旧 schema 要说清楚，别让用户以为缓存坏了');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/retell：参数不对 → 400，缺安全头 → 403', async () => {
+  const server = await startServer();
+  try {
+    await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    const calls = server.calls.length;
+
+    const noHeader = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0 }, { withHeader: false });
+    assert.equal(noHeader.status, 403);
+
+    const badNode = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: '../x', screenIndex: 0 });
+    assert.equal(badNode.status, 400);
+    assert.equal((await badNode.json()).error, 'bad-node-id');
+
+    const badIndex = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 99, complaint: '没懂' });
+    assert.equal(badIndex.status, 400);
+    assert.equal((await badIndex.json()).error, 'bad-screen-index');
+
+    const notInteger = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: '1' });
+    assert.equal(notInteger.status, 400);
+    assert.equal((await notInteger.json()).error, 'bad-screen-index');
+
+    const longComplaint = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '啊'.repeat(121) });
+    assert.equal(longComplaint.status, 400);
+    assert.equal((await longComplaint.json()).error, 'bad-complaint');
+
+    assert.equal(server.calls.length, calls, '参数不对一次模型都不该打');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/retell：同一屏 30 秒内最多 3 次 → 第 4 次 429，过窗口恢复', async () => {
+  const server = await startServer();
+  try {
+    await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    for (let i = 0; i < 3; i += 1) {
+      const response = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: `第 ${i + 1} 次` });
+      assert.equal(response.status, 200);
+    }
+    const limited = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '第 4 次' });
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).error, 'retell-too-frequent');
+
+    server.clock.advance(31000);
+    const afterWindow = await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '等过了' });
+    assert.equal(afterWindow.status, 200, '过 30 秒的窗口就能再来一次');
+
+    const file = await readJsonFile(CACHE_FILE(server.dir));
+    assert.equal(file.lesson.screens[0].retells.length, 4, '每屏最多 5 条，这次还没超');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：force 重建课件时 retells 清空（内容变了，旧说法就过期）', async () => {
+  const server = await startServer();
+  try {
+    await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '没懂' });
+    assert.equal((await readJsonFile(CACHE_FILE(server.dir))).lesson.screens[0].retells.length, 1);
+
+    const rebuilt = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo', force: true });
+    assert.equal((await rebuilt.json()).ok, true);
+
+    const file = await readJsonFile(CACHE_FILE(server.dir));
+    assert.equal(file.lesson.screens[0].retells, undefined, '重建后不许再带旧说法');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不写半成品', async () => {
+  let calls = 0;
+  const server = await startServer({
+    deps: {
+      assistantChat: async () => {
+        calls += 1;
+        return { ok: true, content: '{"screens":[{"title":"半截', finishReason: 'length' };
+      },
+    },
+  });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 502);
+    const result = await response.json();
+    assert.equal(result.error, 'lesson-truncated');
+    assert.equal(calls, 1, '截断不重试（重试也是写不完）');
+    assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('callMagpieLong：node:http 直连能出文；503 / 超时 / 非 JSON 都回结构化错误，不抛', async () => {
+  let mode = 'ok';
+  const stub = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      if (mode === 'hang') return; // 不回响应，专门测我们自己的 timeoutMs
+      if (mode === 'bad') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end('{"error":"upstream"}');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: ' 换个说法：只看前面有几个人。 ' }, finish_reason: 'stop' }] }));
+    });
+  });
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const { port } = stub.address();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  try {
+    const ok = await callMagpieLong({
+      key: 'k',
+      baseUrl,
+      messages: [{ role: 'user', content: 'hi' }],
+      maxTokens: 100,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.content, '换个说法：只看前面有几个人。', '首尾空白要裁掉');
+    assert.equal(ok.finishReason, 'stop');
+    assert.equal(ok.attempts.length, 1);
+
+    mode = 'bad';
+    const failed = await callMagpieLong({ key: 'k', baseUrl, messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error, 'assistant-unavailable');
+    assert.equal(failed.detail, 'HTTP 503');
+
+    mode = 'hang';
+    const started = Date.now();
+    const timedOut = await callMagpieLong({ key: 'k', baseUrl, messages: [{ role: 'user', content: 'hi' }], maxTokens: 100, timeoutMs: 120 });
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.error, 'assistant-timeout', '我们自己的死线要生效（不是 undici 的 300s）');
+    assert.ok(Date.now() - started < 2000);
+  } finally {
+    await new Promise((resolve) => stub.close(resolve));
   }
 });
