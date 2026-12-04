@@ -1,5 +1,6 @@
 /**
- * 「上课」后端纯逻辑与缓存的单元测试（2026-12-02 C 路线第一版；2026-12-03 v2 内容升级）。
+ * 「上课」后端纯逻辑与缓存的单元测试（2026-12-02 C 路线第一版；2026-12-03 v2 内容升级；
+ * 2026-12-04 v3 备课方案 + 屏数自定）。
  * 运行：npm test
  *
  * 红线：**不联网**。模型调用一律用注入的假 `chat`；缓存读写只在临时目录里。
@@ -11,24 +12,32 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 
 import {
+  LESSON_BODY_HINT_MAX,
+  LESSON_BODY_HINT_MIN,
   LESSON_CHECK_OPTIONS,
   LESSON_DIR_NAME,
   LESSON_MAX_SCREENS,
-  LESSON_MIN_ASK_SCREENS,
   LESSON_MIN_EXPLAIN,
   LESSON_MIN_SCREENS,
-  LESSON_MIN_VISUAL_SCREENS,
+  LESSON_PLAN_MAX_TOKENS,
   LESSON_RETELL_KEEP,
   LESSON_SCHEMA_VERSION,
+  LESSON_TOTAL_BODY_MAX,
   appendLessonRetell,
   buildLesson,
+  composeLessonMessages,
   composeLessonNote,
+  composeLessonPlanMessages,
   composeRetellMessages,
   extractLessonJson,
+  extractLessonPlan,
   extractRetellBody,
   lessonCachePath,
   lessonFingerprint,
+  lessonMinAskScreens,
+  lessonMinVisualScreens,
   normalizeLesson,
+  normalizeLessonPlan,
   normalizeTexDelimiters,
   readLesson,
   updateLessonLastRun,
@@ -115,7 +124,7 @@ function makeScreen(index) {
   return screen;
 }
 
-/** 一份合法的课（v2 默认 12 屏）。 */
+/** 一份合法的课（v3 默认按下限 5 屏；具体几屏由方案定，测试里想几屏就传几屏）。 */
 function makeRawLesson(screens = LESSON_MIN_SCREENS, patch = {}) {
   return {
     version: 1,
@@ -128,6 +137,38 @@ function makeRawLesson(screens = LESSON_MIN_SCREENS, patch = {}) {
   };
 }
 
+/**
+ * 一份合法的**备课方案**：screens 与 outline 一一对应。
+ *
+ * mustDo 轮着来（derive / numbers / contrast / derive），既满足「none ≤ 2」，也不至于全是纯陈述。
+ */
+function makeRawPlan(screens = LESSON_MIN_SCREENS, patch = {}) {
+  const mustDoCycle = ['derive', 'numbers', 'contrast', 'derive'];
+  return {
+    importance: 'core',
+    difficulty: 'normal',
+    screens,
+    outline: Array.from({ length: screens }, (_, index) => ({
+      title: `第 ${index + 1} 屏｜把秩讲清楚`,
+      goal: `能说出第 ${index + 1} 屏要解决的核心问题`,
+      mustDo: mustDoCycle[index % mustDoCycle.length],
+    })),
+    mustCover: ['秩的定义', '秩只看前驱'],
+    canSkip: ['向量叫法'],
+    rationale: `材料只够讲 ${screens} 屏，按它讲透`,
+    ...patch,
+  };
+}
+
+/** 把课 + 方案一起过一遍 normalizeLesson（缓存读侧要求 v3 的课必须带方案）。 */
+function makeLessonFixture(screens = 12, metaPatch = {}) {
+  return normalizeLesson(makeRawLesson(screens), {
+    nodeId: 'k_demo',
+    plan: makeRawPlan(screens),
+    ...metaPatch,
+  });
+}
+
 /** 假模型：按队列依次返回，记录每次调用的 messages 方便断言。 */
 function makeChat(responses) {
   const calls = [];
@@ -137,6 +178,36 @@ function makeChat(responses) {
     return typeof next === 'function' ? next(input) : next;
   };
   return { chat, calls };
+}
+
+/**
+ * 两段式假模型（v3）：按 system prompt 分辨「备课方案」与「讲义」两段，各记各的次数。
+ *
+ * `plan` 给对象或函数（第几次方案调用 → 返回值）；`lessons` 是讲义队列（第 1 次取 [0]，重试往后取，用完就停在最后一条）。
+ */
+function makeStageChat({ plan = makeRawPlan(12), lessons = [] } = {}) {
+  const calls = [];
+  let planCount = 0;
+  let lessonCount = 0;
+  const chat = async (input) => {
+    calls.push(input);
+    const isPlan = String(input?.messages?.[0]?.content ?? '').includes('先备课');
+    if (isPlan) {
+      planCount += 1;
+      const item = typeof plan === 'function' ? plan(planCount, input) : plan;
+      // 直接给方案对象也行（这里包成模型回包）；给 null 是在模拟「通道没通」
+      if (item === undefined) return { content: JSON.stringify(makeRawPlan(12)) };
+      if (item !== null && typeof item === 'object' && typeof item.content !== 'string' && Array.isArray(item.outline)) {
+        return { content: JSON.stringify(item) };
+      }
+      return item;
+    }
+    lessonCount += 1;
+    const index = Math.min(lessonCount - 1, Math.max(0, (Array.isArray(lessons) ? lessons.length : 1) - 1));
+    const item = Array.isArray(lessons) ? lessons[index] : lessons;
+    return typeof item === 'function' ? item(input) : item;
+  };
+  return { chat, calls, counts: () => ({ plan: planCount, lesson: lessonCount }) };
 }
 
 test('normalizeLesson：12 屏合法课原样收下，写入 schemaVersion 与指纹', () => {
@@ -161,7 +232,15 @@ test('normalizeLesson：12 屏合法课原样收下，写入 schemaVersion 与�
   assert.equal(lesson.screens[0].ask.question, '改了元素的值，秩会跟着变吗？', 'ask 要原样留下（先问后讲）');
 });
 
-test('normalizeLesson：屏数必须在 12~16，少一屏多一屏都拒收', () => {
+test('normalizeLesson：5 屏课能过（v3 屏数下限 5，配额随屏数缩放）', () => {
+  const result = normalizeLesson(makeRawLesson(5), { nodeId: 'k_demo' });
+  assert.equal(result.ok, true, result.detail);
+  assert.equal(result.lesson.screens.length, 5);
+  assert.equal(lessonMinAskScreens(5), 2);
+  assert.equal(lessonMinVisualScreens(5), 3, '5 屏要有 3 屏真图（ceil(5/2)）');
+});
+
+test('normalizeLesson：屏数必须在 5~16，少一屏多一屏都拒收', () => {
   const tooFew = normalizeLesson(makeRawLesson(LESSON_MIN_SCREENS - 1), { nodeId: 'k_demo' });
   assert.equal(tooFew.ok, false);
   assert.match(tooFew.detail, new RegExp(`${LESSON_MIN_SCREENS - 1} 屏`));
@@ -292,12 +371,13 @@ test('normalizeLesson：plot 的 x 必须严格递增、点 5~60 个', () => {
   assert.match(rejectedFew.detail, /5~60 个/);
 });
 
-test('normalizeLesson：至少 4 屏带 ask，options 必须 3~4 个且每个 4~20 字', () => {
+test('normalizeLesson：带 ask 的屏数随屏数缩放，少于下限就拒收', () => {
   const noAsk = makeRawLesson(12);
   noAsk.screens.forEach((screen) => { delete screen.ask; });
   const rejected = normalizeLesson(noAsk, { nodeId: 'k_demo' });
   assert.equal(rejected.ok, false);
-  assert.match(rejected.detail, new RegExp(`至少 ${LESSON_MIN_ASK_SCREENS} 屏`));
+  assert.match(rejected.detail, new RegExp(`至少 ${lessonMinAskScreens(12)} 屏`));
+  assert.match(rejected.detail, /12 屏的课/);
 
   const twoOptions = makeRawLesson(12);
   twoOptions.screens[0].ask = { question: '是吗？', options: ['会变', '不会变'] };
@@ -405,7 +485,10 @@ test('buildLesson：point 的 pitfalls/keywords/formulas 会进 meta（ask 不�
   for (let index = 0; index < 5; index += 1) {
     unrelated.screens[index].ask.options = ['会，值变了秩就变', '不会，秩只看前驱', '按数组长度来算', '以上说法都对'];
   }
-  const fake = makeChat([{ content: JSON.stringify(unrelated) }]);
+  const fake = makeStageChat({
+    plan: makeRawPlan(12),
+    lessons: [{ content: JSON.stringify(unrelated) }],
+  });
   const built = await buildLesson({
     point: {
       id: 'k_demo',
@@ -421,7 +504,9 @@ test('buildLesson：point 的 pitfalls/keywords/formulas 会进 meta（ask 不�
   assert.equal(built.ok, false, 'material 里的 pitfalls 必须真的参与校验，不能只在单测里传');
   assert.equal(built.error, 'lesson-invalid');
   assert.match(built.detail, /ask 的干扰项不像真实误区/);
-  assert.equal(fake.calls.length, 2, '不合格要重试一次');
+  const counts = fake.counts();
+  assert.equal(counts.plan, 1, '方案一次就合格');
+  assert.equal(counts.lesson, 2, '讲义不合格要重试一次');
 });
 
 test('normalizeLesson：公式 ≥2 条的知识点必须有一屏 chart/plot', () => {
@@ -494,18 +579,36 @@ test('normalizeLesson：默认禁负向题干，只有「易错辨析」屏放�
   assert.equal(result.ok, true, '「易错辨析」屏允许一次负向提问');
 });
 
-test('normalizeLesson：至少 3 屏是真图（diagram/chart/plot），body 太短也拒收', () => {
+test('normalizeLesson：真图屏数随屏数缩放，body 太短也拒收', () => {
   const noFigure = makeRawLesson(12);
   noFigure.screens.forEach((screen) => { screen.visual = { kind: 'formula', content: '$r=1$' }; });
   const rejected = normalizeLesson(noFigure, { nodeId: 'k_demo' });
   assert.equal(rejected.ok, false);
-  assert.match(rejected.detail, new RegExp(`至少 ${LESSON_MIN_VISUAL_SCREENS} 屏`));
+  assert.match(rejected.detail, new RegExp(`至少 ${lessonMinVisualScreens(12)} 屏`));
+  assert.match(rejected.detail, /12 屏的课/);
+
+  // 5 屏课按 ceil(5/2)=3 屏真图判，不是死抠「至少 3 屏」以外的老口径
+  const fiveNoFigure = normalizeLesson(makeRawLesson(5), { nodeId: 'k_demo' });
+  assert.equal(fiveNoFigure.ok, true, '夹具 5 屏本来就有 3 屏真图');
 
   const thin = makeRawLesson(12);
   thin.screens[0].body = '就这一句话。';
   const rejectedThin = normalizeLesson(thin, { nodeId: 'k_demo' });
   assert.equal(rejectedThin.ok, false);
   assert.match(rejectedThin.detail, /body 只有/);
+  assert.match(rejectedThin.detail, new RegExp(`${LESSON_BODY_HINT_MIN}~${LESSON_BODY_HINT_MAX} 字`));
+});
+
+test('normalizeLesson：全课正文合计超过上限就拒收（屏数降下来不代表字数能涨）', () => {
+  const fat = makeRawLesson(5);
+  fat.screens.forEach((screen, index) => {
+    // 每屏约 1200 字（clip 上限），5 屏 = 6000 字 > 5000
+    screen.body = `${BODY_LEADS[index]}。${'秩数的是前驱个数，不是元素的值。'.repeat(80)}`;
+  });
+  const rejected = normalizeLesson(fat, { nodeId: 'k_demo' });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.detail, new RegExp(`上限 ${LESSON_TOTAL_BODY_MAX} 字`));
+  assert.match(rejected.detail, /宁缺毋滥/);
 });
 
 test('extractLessonJson：剥 ```json 围栏、忽略前后废话，只认含 screens 的对象', () => {
@@ -515,7 +618,67 @@ test('extractLessonJson：剥 ```json 围栏、忽略前后废话，只认含 sc
   assert.equal(extractLessonJson('完全不是 JSON'), null);
 });
 
-test('buildLesson：一次成功时只调一次模型，prompt 带上详解与公式、写死 12~16 屏', async () => {
+test('extractLessonPlan：只认含 outline 的备课方案，讲稿混进来不算', () => {
+  const fenced = '```json\n{"screens":5,"outline":[{"title":"a","goal":"b","mustDo":"none"}],"rationale":"5 屏够"}\n```';
+  const parsed = extractLessonPlan(fenced);
+  assert.equal(parsed?.screens, 5);
+  assert.equal(parsed?.outline.length, 1);
+  assert.equal(extractLessonPlan('{"screens":5}'), null, '没有 outline 的不算方案');
+  assert.equal(extractLessonPlan('{"screens":[{"body":"x"}]}'), null, '整份讲稿不是方案');
+});
+
+test('normalizeLessonPlan：合法方案收下，屏数与 outline 必须一一对应', () => {
+  const ok = normalizeLessonPlan(makeRawPlan(6));
+  assert.equal(ok.ok, true, ok.detail);
+  assert.equal(ok.plan.screens, 6);
+  assert.equal(ok.plan.outline.length, 6);
+  assert.equal(ok.plan.importance, 'core');
+
+  const mismatch = normalizeLessonPlan(makeRawPlan(6, { outline: [] }));
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.detail, /outline 有 0 条，但 screens=6/);
+
+  assert.match(normalizeLessonPlan({ ...makeRawPlan(6), screens: 4 }).detail, /要求 5~16/);
+  assert.match(normalizeLessonPlan({ ...makeRawPlan(6), screens: 17 }).detail, /要求 5~16/);
+  assert.match(normalizeLessonPlan({ ...makeRawPlan(6), screens: '6' }).detail, /不是整数/);
+});
+
+test('normalizeLessonPlan：mustDo 只认四个值、none 最多 2 屏、rationale 必填', () => {
+  const badMustDo = makeRawPlan(5, { outline: makeRawPlan(5).outline.map((item, index) => (index === 0 ? { ...item, mustDo: 'explain' } : item)) });
+  const rejected = normalizeLessonPlan(badMustDo);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.detail, /mustDo 是「explain」/);
+  assert.match(rejected.detail, /derive\|numbers\|contrast\|none/);
+
+  const allNone = makeRawPlan(5, { outline: makeRawPlan(5).outline.map((item) => ({ ...item, mustDo: 'none' })) });
+  const rejectedNone = normalizeLessonPlan(allNone);
+  assert.equal(rejectedNone.ok, false, '5 屏全是纯陈述就是水屏');
+  assert.match(rejectedNone.detail, /mustDo=none（纯陈述最多 2 屏/);
+
+  const noRationale = normalizeLessonPlan(makeRawPlan(5, { rationale: '' }));
+  assert.equal(noRationale.ok, false);
+  assert.match(noRationale.detail, /rationale 为空/);
+
+  const noGoal = makeRawPlan(5, { outline: makeRawPlan(5).outline.map((item, index) => (index === 1 ? { ...item, goal: '  ' } : item)) });
+  assert.match(normalizeLessonPlan(noGoal).detail, /第 2 条缺 goal/);
+});
+
+test('缓存：v3 课缺 plan → stale（不删文件、不拿来上课）', async () => {
+  const dir = await makeTempDir('lesson-cache-noplan-');
+  try {
+    const built = makeLessonFixture(5);
+    const noPlan = { ...built.lesson };
+    delete noPlan.plan;
+    await writeLesson({ dataDir: dir, nodeId: 'k_demo', lesson: noPlan });
+    const cached = await readLesson({ dataDir: dir, nodeId: 'k_demo' });
+    assert.equal(cached.status, 'stale');
+    assert.ok(await fs.stat(lessonCachePath(dir, 'k_demo')), '缺方案的课也不许删（留着做对照）');
+  } finally {
+    await removeTempDir(dir);
+  }
+});
+
+test('buildLesson：两段都一次成功 → 方案 4000 token、讲义 32000 token，方案原样进第二阶段', async () => {
   const explain = '秩是前驱个数，不是元素的值。'.repeat(350);
   const point = {
     id: 'k_demo',
@@ -528,47 +691,87 @@ test('buildLesson：一次成功时只调一次模型，prompt 带上详解与�
     analogy: '像排队时前面有几个人',
   };
   const node = { id: 'k_demo', name: '向量的秩', chapter: '第2章 向量', section: '2.1' };
-  const fake = makeChat([{ content: `\`\`\`json\n${JSON.stringify(makeRawLesson(12))}\n\`\`\`` }]);
-  const built = await buildLesson({ point, node, course: { name: '数据结构' }, chat: fake.chat });
+  const context = {
+    outline: {
+      chapterNo: 2, chapterTitle: '向量', sectionNo: '2.1', sectionTitle: '向量', sectionIndex: 1, sectionCount: 4, isChapterFirst: true, isSectionFirst: true, pointsInSection: 2,
+    },
+    siblings: ['向量运算'],
+    importanceSignals: { evidenceCount: 2, marked: false, mastery: 0, homeworkRefs: 0, pptRefs: 0, lectureRefs: 0 },
+    learner: { learned: false },
+  };
+  const plan = makeRawPlan(12);
+  const fake = makeStageChat({
+    plan: { content: `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` },
+    lessons: [{ content: `\`\`\`json\n${JSON.stringify(makeRawLesson(12))}\n\`\`\`` }],
+  });
+  const built = await buildLesson({ point, node, course: { name: '数据结构' }, context, chat: fake.chat });
 
-  assert.equal(built.ok, true);
-  assert.equal(built.attempts, 1);
-  assert.equal(fake.calls.length, 1);
-  const systemText = fake.calls[0].messages[0].content;
-  assert.match(systemText, /screens 写 12 屏/, 'system prompt 要写死屏数');
-  assert.match(systemText, /最多 16 屏/);
-  assert.match(systemText, /list 与 none 已禁用/, 'system prompt 要写死可视化白名单');
-  assert.match(systemText, /恰好 4 个/, 'system prompt 要写死 4 选项');
-  const userText = fake.calls[0].messages[1].content;
-  assert.match(userText, /秩是前驱个数/, '详解正文必须进 prompt');
-  assert.match(userText, /r = rank\(e\)/, '公式必须进 prompt');
-  assert.match(userText, /把秩当成值/, '易错必须进 prompt');
+  assert.equal(built.ok, true, built.detail);
+  assert.equal(built.attempts, 2, '两段各一次 = 两次模型调用');
+  assert.equal(built.planAttempts, 1);
+  const counts = fake.counts();
+  assert.equal(counts.plan, 1);
+  assert.equal(counts.lesson, 1);
+
+  // 阶段 1：方案 prompt + 4000 token（别沿用 32000）
+  const planCall = fake.calls[0];
+  assert.equal(planCall.maxTokens, LESSON_PLAN_MAX_TOKENS);
+  assert.match(planCall.messages[0].content, /先备课/, '阶段 1 的 system 要写明「先备课、不写讲稿」');
+  assert.match(planCall.messages[0].content, /5~16/, '屏数上下限要写进方案 prompt');
+  assert.match(planCall.messages[0].content, /宁缺毋滥/);
+  assert.match(planCall.messages[0].content, /引用次数只是\*\*参考\*\*|重要性的判断必须说得出依据/, '重要性判断要给依据');
+  assert.match(planCall.messages[1].content, /秩是前驱个数/, '详解正文必须进方案阶段');
+  assert.match(planCall.messages[1].content, /r = rank\(e\)/, '公式必须进方案阶段');
+  assert.match(planCall.messages[1].content, /大纲位置：第 2 章 向量 · 第 2.1 节/, '大纲位置要进上下文');
+  assert.match(planCall.messages[1].content, /章首/);
+  assert.match(planCall.messages[1].content, /学生情况：这个点还没学过/);
+
+  // 阶段 2：讲义 prompt + 32000 token，方案 JSON 原样贴着
+  const lessonCall = fake.calls[1];
+  assert.equal(lessonCall.maxTokens, 32000);
+  assert.match(lessonCall.messages[0].content, /严格按给定的备课方案写/, '第二阶段要按方案写，不许自己定屏数');
+  assert.match(lessonCall.messages[0].content, /list 与 none 已禁用/, '可视化白名单不能丢');
+  assert.match(lessonCall.messages[0].content, /恰好 4 个/, '4 选项不能丢');
+  const lessonUser = lessonCall.messages[1].content;
+  assert.match(lessonUser, /# 备课方案（已定稿，严格照它写）/, '方案要贴进 user 消息');
+  assert.match(lessonUser, /"screens": 12/, '方案里的屏数要原样带上');
+  assert.match(lessonUser, /材料只有定义与守恒|材料只够讲 12 屏/, '方案 rationale 要原样带上');
+  assert.match(lessonUser, /秩是前驱个数/, '详解正文必须进讲义阶段');
+  assert.match(lessonUser, /把秩当成值/, '易错必须进讲义阶段');
+
   assert.equal(built.lesson.schemaVersion, LESSON_SCHEMA_VERSION);
+  assert.equal(built.lesson.screens.length, 12);
+  assert.deepEqual(built.lesson.plan, normalizeLessonPlan(plan).plan, '方案要随课落进 lesson.plan');
   assert.equal(built.lesson.fingerprint, `${LESSON_SCHEMA_VERSION}|2026-11-23T23:50:50+08:00|${explain.length}`);
 });
 
-test('buildLesson：结构不合格时重试一次，第二次合格就收下', async () => {
-  const bad = makeRawLesson(11);
-  const fake = makeChat([
-    { content: JSON.stringify(bad) },
-    { content: JSON.stringify(makeRawLesson(13)) },
-  ]);
+test('buildLesson：讲义结构不合格时重试一次，第二次合格就收下', async () => {
+  const plan = makeRawPlan(13);
+  const fake = makeStageChat({
+    plan,
+    lessons: [{ content: JSON.stringify(makeRawLesson(4)) }, { content: JSON.stringify(makeRawLesson(13)) }],
+  });
   const built = await buildLesson({
     point: { id: 'k_demo', title: 'x', explain: 'y'.repeat(100) },
     node: { id: 'k_demo' },
     chat: fake.chat,
   });
-  assert.equal(built.ok, true);
-  assert.equal(built.attempts, 2);
+  assert.equal(built.ok, true, built.detail);
+  assert.equal(built.attempts, 3, '方案 1 次 + 讲义 2 次');
   assert.equal(built.lesson.screens.length, 13);
-  assert.equal(fake.calls.length, 2);
-  const retryText = fake.calls[1].messages.at(-1).content;
+  const counts = fake.counts();
+  assert.equal(counts.plan, 1);
+  assert.equal(counts.lesson, 2);
+  const retryText = fake.calls.at(-1).messages.at(-1).content;
   assert.match(retryText, /上一次输出没通过结构校验/, '重试时要告诉模型哪里不合规');
-  assert.match(retryText, /12~16 屏/);
+  assert.match(retryText, /严格 13 屏/, '重试提示要把方案定的屏数再说一遍');
 });
 
-test('buildLesson：两次都不合格返回结构化错误，不产出半成品', async () => {
-  const fake = makeChat([{ content: JSON.stringify(makeRawLesson(4)) }]);
+test('buildLesson：讲义两次都不合格返回结构化错误，不产出半成品', async () => {
+  const fake = makeStageChat({
+    plan: makeRawPlan(12),
+    lessons: [{ content: JSON.stringify(makeRawLesson(4)) }],
+  });
   const built = await buildLesson({
     point: { id: 'k_demo', title: 'x', explain: 'y' },
     node: { id: 'k_demo' },
@@ -576,15 +779,69 @@ test('buildLesson：两次都不合格返回结构化错误，不产出半成品
   });
   assert.equal(built.ok, false);
   assert.equal(built.error, 'lesson-invalid');
-  assert.match(built.detail, /12~16 屏/);
+  assert.match(built.detail, /5~16 屏/);
   assert.equal(built.lesson, undefined);
 });
 
-test('buildLesson：finish_reason=length 时报 lesson-truncated，不拿半截 JSON 去 parse', async () => {
+test('buildLesson：讲义屏数跟方案对不上 → 重试；一直对不上就 lesson-invalid', async () => {
+  // 方案 6 屏，模型偏写 8 屏：这种「没照方案写」不许悄悄收下
+  const fake = makeStageChat({
+    plan: makeRawPlan(6),
+    lessons: [{ content: JSON.stringify(makeRawLesson(8)) }, { content: JSON.stringify(makeRawLesson(8)) }],
+  });
   const built = await buildLesson({
     point: { id: 'k_demo', title: 'x', explain: 'y'.repeat(100) },
     node: { id: 'k_demo' },
-    chat: async () => ({ ok: true, content: '{"version":1,"screens":[{"title":"半截', finishReason: 'length' }),
+    chat: fake.chat,
+  });
+  assert.equal(built.ok, false);
+  assert.equal(built.error, 'lesson-invalid');
+  assert.match(built.detail, /写出来 8 屏，方案定的是 6 屏/);
+  assert.equal(fake.counts().lesson, 2, '屏数不对也要重试一次');
+});
+
+test('buildLesson：备课方案不合格时重试一次，重试仍不合格 → lesson-invalid（不硬编默认方案）', async () => {
+  const broken = { content: JSON.stringify({ screens: 12, outline: [] }) };
+  const fake = makeStageChat({ plan: broken, lessons: [{ content: JSON.stringify(makeRawLesson(12)) }] });
+  const built = await buildLesson({
+    point: { id: 'k_demo', title: 'x', explain: 'y'.repeat(100) },
+    node: { id: 'k_demo' },
+    chat: fake.chat,
+  });
+  assert.equal(built.ok, false);
+  assert.equal(built.error, 'lesson-invalid');
+  assert.match(built.detail, /备课方案没写出来/);
+  assert.match(built.detail, /outline 有 0 条/);
+  const counts = fake.counts();
+  assert.equal(counts.plan, 2, '方案不合格也只重试一次');
+  assert.equal(counts.lesson, 0, '方案没定下来就不许开写讲义');
+});
+
+test('buildLesson：方案阶段被截断 → 不拿半截方案继续写（lesson-invalid，不新增错误码）', async () => {
+  const fake = makeStageChat({
+    plan: { ok: true, content: '{"screens":6,"outline":[{"title":"半截', finishReason: 'length' },
+    lessons: [{ content: JSON.stringify(makeRawLesson(12)) }],
+  });
+  const built = await buildLesson({
+    point: { id: 'k_demo', title: 'x', explain: 'y'.repeat(100) },
+    node: { id: 'k_demo' },
+    chat: fake.chat,
+  });
+  assert.equal(built.ok, false);
+  assert.equal(built.error, 'lesson-invalid', '对外仍是既有的 lesson-invalid');
+  assert.match(built.detail, /方案被截断/);
+  assert.equal(fake.counts().lesson, 0);
+});
+
+test('buildLesson：讲义 finish_reason=length 时报 lesson-truncated，不拿半截 JSON 去 parse', async () => {
+  const fake = makeStageChat({
+    plan: makeRawPlan(12),
+    lessons: [{ ok: true, content: '{"version":1,"screens":[{"title":"半截', finishReason: 'length' }],
+  });
+  const built = await buildLesson({
+    point: { id: 'k_demo', title: 'x', explain: 'y'.repeat(100) },
+    node: { id: 'k_demo' },
+    chat: fake.chat,
   });
   assert.equal(built.ok, false);
   assert.equal(built.error, 'lesson-truncated');
@@ -592,7 +849,7 @@ test('buildLesson：finish_reason=length 时报 lesson-truncated，不拿半截 
 });
 
 test('buildLesson：通道失败（null / ok:false）直接回 lesson-unavailable，不假装成功', async () => {
-  const fake = makeChat([null]);
+  const fake = makeStageChat({ plan: null, lessons: [] });
   const built = await buildLesson({
     point: { id: 'k_demo', title: 'x', explain: 'y' },
     node: { id: 'k_demo' },
@@ -600,6 +857,7 @@ test('buildLesson：通道失败（null / ok:false）直接回 lesson-unavailabl
   });
   assert.equal(built.ok, false);
   assert.equal(built.error, 'lesson-unavailable');
+  assert.equal(fake.counts().plan, 1, '方案阶段就不通，不再往下写');
 
   const rejected = await buildLesson({
     point: { id: 'k_demo', title: 'x', explain: 'y' },
@@ -611,10 +869,25 @@ test('buildLesson：通道失败（null / ok:false）直接回 lesson-unavailabl
   assert.equal(rejected.detail, '请求超时');
 });
 
+test('composeLessonPlanMessages / composeLessonMessages：两段共用材料，方案只进第二阶段', () => {
+  const point = { id: 'k_demo', title: '电荷', explain: '电荷有两种。', pitfalls: ['把电荷量守恒读成电荷数守恒'], keywords: ['电荷'] };
+  const node = { id: 'k_demo', name: '电荷', chapter: '第12章 静电场', section: '12.1' };
+  const plan = makeRawPlan(6);
+  const planMessages = composeLessonPlanMessages({ point, node, course: { name: '大学物理' } });
+  assert.equal(planMessages.length, 2);
+  assert.match(planMessages[1].content, /电荷有两种/);
+  assert.equal(planMessages[1].content.includes('备课方案（已定稿'), false, '方案阶段不许自带方案');
+  const lessonMessages = composeLessonMessages({ point, node, course: { name: '大学物理' }, plan });
+  assert.equal(lessonMessages.length, 2);
+  assert.match(lessonMessages[1].content, /电荷有两种/, '材料不许被方案挤掉');
+  assert.match(lessonMessages[1].content, /"screens": 6/);
+  assert.match(lessonMessages[1].content, /方案定的是 6 屏/);
+});
+
 test('缓存：写入 → 读回逐字一致，路径落在 学习台/授课缓存/<nodeId>.json', async () => {
   const dir = await makeTempDir('lesson-cache-');
   try {
-    const built = normalizeLesson(makeRawLesson(12), { nodeId: 'k_demo', fingerprint: 'f|1' });
+    const built = makeLessonFixture(12, { fingerprint: 'f|1' });
     const written = await writeLesson({ dataDir: dir, nodeId: 'k_demo', lesson: built.lesson });
     assert.equal(written.ok, true);
     assert.equal(
@@ -697,7 +970,7 @@ test('writeLesson：坏课 / 非法 nodeId 一律不落盘', async () => {
 test('updateLessonLastRun：只改 lastRun，课的正文与指纹不动', async () => {
   const dir = await makeTempDir('lesson-lastrun-');
   try {
-    const built = normalizeLesson(makeRawLesson(12), { nodeId: 'k_demo', fingerprint: 'f|2' });
+    const built = makeLessonFixture(12, { fingerprint: 'f|2' });
     await writeLesson({ dataDir: dir, nodeId: 'k_demo', lesson: built.lesson });
     const lastRun = { at: '2026-12-02T13:00:00.000Z', seconds: 600, completed: true, checks: { total: 12, correct: 11 } };
     const updated = await updateLessonLastRun({ dataDir: dir, nodeId: 'k_demo', lastRun });
@@ -714,7 +987,7 @@ test('updateLessonLastRun：只改 lastRun，课的正文与指纹不动', async
 test('appendLessonRetell：追加进 screens[i].retells，每屏只留最近 5 条，其余字段一字不动', async () => {
   const dir = await makeTempDir('lesson-retell-');
   try {
-    const built = normalizeLesson(makeRawLesson(12), { nodeId: 'k_demo', fingerprint: 'f|3' });
+    const built = makeLessonFixture(12, { fingerprint: 'f|3' });
     await writeLesson({ dataDir: dir, nodeId: 'k_demo', lesson: built.lesson });
     const before = JSON.parse(await fs.readFile(lessonCachePath(dir, 'k_demo'), 'utf8'));
     const beforeScreens = JSON.stringify(before.lesson.screens);
@@ -761,7 +1034,7 @@ test('appendLessonRetell：没缓存 / 屏号越界 / 空正文都拒写，不�
     assert.equal(missing.ok, false);
     assert.equal(missing.reason, 'missing');
 
-    const built = normalizeLesson(makeRawLesson(12), { nodeId: 'k_demo', fingerprint: 'f|4' });
+    const built = makeLessonFixture(12, { fingerprint: 'f|4' });
     await writeLesson({ dataDir: dir, nodeId: 'k_demo', lesson: built.lesson });
 
     const outOfRange = await appendLessonRetell({ dataDir: dir, nodeId: 'k_demo', index: 99, entry: { body: 'x' } });

@@ -255,11 +255,11 @@ lib/lecture/   听课提醒：录音切片、ASR、会话、笔记、报告、�
 client.js      随包发布的面板（单文件、自包含）；client.full.js 是可编辑源，同步后出包
 vendor/pdfjs/  随仓库携带的 PDF.js（唯一第三方代码）
 tools/         47 个命令行脚本：织网 / 大纲 / 体检 / 分题 / 讲义导出 / 同步校验 / 装机验收 / 隐私闸门
-tests/         73 个 node:test 用例文件；demo-data/ 是可试跑的虚构样例；docs/ 见上表
+tests/         79 个 node:test 用例文件；demo-data/ 是可试跑的虚构样例；docs/ 见上表
 ```
 
 ```bash
-npm test                 # 73 个文件、1107 项，Node 内置 runner，零依赖
+npm test                 # 79 个文件、1166 项，Node 内置 runner，零依赖
 npm run verify:dsh       # 依赖本机装有 DSH 的三个校验脚本（找不到生产包时跳过）
 npm run verify:installed # 装机验收：加载 profile 里那份产物跑契约断言
 ```

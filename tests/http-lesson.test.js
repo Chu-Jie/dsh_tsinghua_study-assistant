@@ -167,6 +167,41 @@ function makeNode(patch = {}) {
   };
 }
 
+/**
+ * 从模型回包里数一下 screens 有几屏（给默认备课方案用）。
+ * 数不出来（半截 JSON / 空课）就回 null，交给调用方兜底。
+ */
+function screensOf(output) {
+  try {
+    const text = String(output?.content ?? '');
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    const parsed = JSON.parse(text.slice(start, end + 1));
+    return Array.isArray(parsed.screens) ? parsed.screens.length : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 一份合法的备课方案：屏数与 outline 一一对应（夹具用，mustDo 轮着来）。 */
+function makeRawPlan(screens = 12) {
+  const mustDoCycle = ['derive', 'numbers', 'contrast', 'derive'];
+  return {
+    importance: 'core',
+    difficulty: 'normal',
+    screens,
+    outline: Array.from({ length: screens }, (_, index) => ({
+      title: `第 ${index + 1} 屏｜为什么是秩`,
+      goal: `能说出第 ${index + 1} 屏要解决的核心问题`,
+      mustDo: mustDoCycle[index % mustDoCycle.length],
+    })),
+    mustCover: ['秩的定义', '秩只看前驱'],
+    canSkip: ['向量叫法'],
+    rationale: `材料只够讲 ${screens} 屏，按它讲透`,
+  };
+}
+
 async function startServer(options = {}) {
   const dir = await makeTempDir('study-assistant-lesson-');
   const store = createStore(dir);
@@ -179,6 +214,8 @@ async function startServer(options = {}) {
     edges: [],
     updatedAt: null,
   });
+  if (options.outline !== undefined) await store.writeDocument('knowledgeOutline', options.outline);
+  if (options.behavior !== undefined) await store.writeDocument('learningBehavior', options.behavior);
 
   const calls = [];
   const clock = makeClock();
@@ -190,10 +227,21 @@ async function startServer(options = {}) {
     logger: { error() {}, info() {}, warn() {} },
     assistantChat: async (input) => {
       calls.push(input);
+      const system = String(input?.messages?.[0]?.content ?? '');
       // 「换个说法」的 prompt 带补课口径（system 里写死「更浅」）；备课是另一条 prompt
-      const isRetell = String(input?.messages?.[0]?.content ?? '').includes('更浅');
-      if (isRetell) {
+      if (system.includes('更浅')) {
         return options.retellOutput ?? { content: '{"body":"换个说法：先把数组想成一排人，只看你前面站了几个，别管他们穿什么。"}' };
+      }
+      // v3 两段式：先出备课方案，再照方案写讲义
+      if (system.includes('先备课')) {
+        const answer = typeof options.planOutput === 'function'
+          ? options.planOutput(input)
+          : options.planOutput;
+        if (answer !== undefined) return answer;
+        // 默认方案按「讲义夹具实际几屏」定，好让屏数校验过得去
+        const screens = screensOf(options.modelOutput) ?? 12;
+        const clamped = Math.min(Math.max(screens, 5), 16);
+        return { content: `\`\`\`json\n${JSON.stringify(makeRawPlan(clamped))}\n\`\`\`` };
       }
       return options.modelOutput ?? { content: `\`\`\`json\n${JSON.stringify(makeRawLesson(12))}\n\`\`\`` };
     },
@@ -271,7 +319,7 @@ test('GET /lesson/get：非法 id → 400；合法但资料分析里没有 → 4
   }
 });
 
-test('POST /lesson/build：生成一次 → 写 授课缓存/k_demo.json，返回 12 屏课', async () => {
+test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（带 plan、12 屏）', async () => {
   const server = await startServer();
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
@@ -281,19 +329,24 @@ test('POST /lesson/build：生成一次 → 写 授课缓存/k_demo.json，返�
     assert.equal(result.cached, false);
     assert.equal(result.lesson.screens.length, 12);
     assert.equal(result.lesson.nodeId, 'k_demo');
-    assert.equal(result.lesson.schemaVersion, 2);
-    assert.equal(result.attempts, 1);
-    assert.equal(server.calls.length, 1, '头一次必须真的打一次模型');
+    assert.equal(result.lesson.schemaVersion, 3);
+    assert.equal(result.planAttempts, 1, '方案一次就过');
+    assert.equal(result.attempts, 2, '方案 1 次 + 讲义 1 次');
+    assert.equal(server.calls.length, 2, '头一次必须真的打两次模型（备课方案 + 讲义）');
+    assert.equal(result.lesson.plan.screens, 12, '方案要随课返回，前端头部要显示');
+    assert.match(result.lesson.plan.rationale, /材料只够讲 12 屏/);
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
     assert.equal(file.lesson.screens.length, 12, '缓存里存的是完整课');
-    assert.equal(file.schemaVersion, 2);
-    assert.equal(file.lesson.fingerprint, `2|${server.point.generatedAt}|${server.point.explain.length}`);
+    assert.equal(file.lesson.plan.screens, 12, '缓存里也要带方案');
+    assert.equal(file.schemaVersion, 3);
+    assert.equal(file.lesson.fingerprint, `3|${server.point.generatedAt}|${server.point.explain.length}`);
 
     const again = await fetch(`${server.baseUrl}/lesson/get?node=k_demo`);
     const cached = await again.json();
     assert.equal(cached.cached, true, '写完之后 get 必须秒开');
     assert.equal(cached.lesson.screens.length, 12);
+    assert.equal(cached.lesson.plan.rationale, result.lesson.plan.rationale, '/lesson/get 要带回方案');
   } finally {
     await server.close();
   }
@@ -303,13 +356,13 @@ test('POST /lesson/build：命中缓存且指纹没变 → 直接回缓存，不
   const server = await startServer();
   try {
     await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
-    assert.equal(server.calls.length, 1);
+    assert.equal(server.calls.length, 2);
 
     const second = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     const result = await second.json();
     assert.equal(result.ok, true);
     assert.equal(result.cached, true);
-    assert.equal(server.calls.length, 1, '缓存命中时一次模型都不该打');
+    assert.equal(server.calls.length, 2, '缓存命中时一次模型都不该打');
   } finally {
     await server.close();
   }
@@ -320,13 +373,13 @@ test('POST /lesson/build：force:true 强制重生成（指纹没变也打模型
   try {
     const first = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal((await first.json()).cached, false);
-    assert.equal(server.calls.length, 1);
+    assert.equal(server.calls.length, 2);
 
     const forced = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo', force: true });
     const result = await forced.json();
     assert.equal(result.ok, true);
     assert.equal(result.cached, false);
-    assert.equal(server.calls.length, 2, 'force 时要重新备一次课');
+    assert.equal(server.calls.length, 4, 'force 时要重新备一次课（方案 + 讲义各一次）');
   } finally {
     await server.close();
   }
@@ -341,8 +394,74 @@ test('POST /lesson/build：模型两次都不合格 → 502 lesson-invalid，且
     assert.equal(result.ok, false);
     assert.equal(result.error, 'lesson-invalid');
     assert.match(result.detail, /screens 是 0 屏/);
-    assert.equal(server.calls.length, 2, '结构不合格只重试一次');
+    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次（结构不合格只重试一次）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null, '半成品绝不能进缓存');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：备课方案不合格 → 502 lesson-invalid，讲义一次都不打', async () => {
+  const server = await startServer({
+    planOutput: { content: '{"screens":12,"outline":[]}' },
+  });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 502);
+    const result = await response.json();
+    assert.equal(result.error, 'lesson-invalid', '对外仍是既有的错误码');
+    assert.match(result.detail, /备课方案没写出来/);
+    assert.match(result.detail, /outline 有 0 条/);
+    assert.equal(server.calls.length, 2, '方案不合格只重试一次，且不进讲义阶段');
+    assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：备课上下文（大纲位置 / 章首 / 信号 / 学生情况）真的进了方案 prompt', async () => {
+  const server = await startServer({
+    nodes: [
+      makeNode({ id: 'k_demo', name: '向量的秩', chapter: '第2章 向量', section: '2.1', marked: true, mastery: 2, evidence: [{ type: 'question', id: 'q_c_ds_hw1_1' }] }),
+      makeNode({ id: 'k_other', name: '向量的运算', chapter: '第2章 向量', section: '2.2', evidence: [] }),
+    ],
+    outline: {
+      version: DOC_VERSION,
+      courses: [{
+        courseId: 'c_ds',
+        name: '数据结构',
+        chapters: [{ no: 2, title: '向量', page: 10, sections: [{ no: '2.1', title: '向量', page: 10, subs: [] }, { no: '2.2', title: '向量的运算', page: 12, subs: [] }] }],
+      }],
+    },
+    behavior: {
+      version: 1,
+      nodes: {
+        k_demo: {
+          firstLearnedAt: '2026-11-25T14:08:16.452Z',
+          lastLearnedAt: '2026-12-03T18:04:13.418Z',
+          visitCount: 3,
+          totalMinutes: 12,
+          masterySource: 'auto',
+          masteryUpdatedAt: null,
+        },
+      },
+    },
+  });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 200);
+    const planCall = server.calls.find((item) => String(item.messages[0].content).includes('先备课'));
+    assert.ok(planCall, '必须真的走方案阶段');
+    const material = planCall.messages[1].content;
+    assert.match(material, /大纲位置：第 2 章 向量 · 第 2.1 节 向量/);
+    assert.match(material, /本章第 1\/2 节，章首，节首/);
+    assert.match(material, /本节同级知识点：1 个/);
+    assert.match(material, /同章其它点（前后在讲什么）：向量的运算/);
+    assert.match(material, /重要性信号：证据 1 条、标星 是、掌握度 2\/5、被作业引用 1 次/);
+    assert.match(material, /学生情况：学过（打开 3 次、最近一次 2026-12-03T18:04:13.418Z、累计 12 分钟）/);
+    // 上下文放末尾，详解正文不能被挤掉
+    assert.match(material, /秩是前驱个数/);
+    assert.ok(material.indexOf('秩是前驱个数') < material.indexOf('# 上下文'), '详解在主材料里，上下文只追加');
   } finally {
     await server.close();
   }
@@ -632,8 +751,10 @@ test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不�
   let calls = 0;
   const server = await startServer({
     deps: {
-      assistantChat: async () => {
+      assistantChat: async (input) => {
         calls += 1;
+        const isPlan = String(input?.messages?.[0]?.content ?? '').includes('先备课');
+        if (isPlan) return { ok: true, content: JSON.stringify(makeRawPlan(12)) };
         return { ok: true, content: '{"screens":[{"title":"半截', finishReason: 'length' };
       },
     },
@@ -643,7 +764,7 @@ test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不�
     assert.equal(response.status, 502);
     const result = await response.json();
     assert.equal(result.error, 'lesson-truncated');
-    assert.equal(calls, 1, '截断不重试（重试也是写不完）');
+    assert.equal(calls, 2, '方案 1 次 + 讲义 1 次；讲义截断不重试（重试也是写不完）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();
@@ -662,7 +783,7 @@ test('POST /lesson/build：输出每屏同一开头 → 502，detail 指出过�
     const result = await response.json();
     assert.equal(result.error, 'lesson-invalid');
     assert.match(result.detail, /同一个开头/);
-    assert.equal(server.calls.length, 2, '模板句不合格要重试一次');
+    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次（模板句不合格要重试一次）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();
@@ -691,7 +812,7 @@ test('POST /lesson/build：2 条公式却没有 chart/plot → 502，detail 指�
     assert.equal(result.error, 'lesson-invalid');
     assert.match(result.detail, /2 条公式/);
     assert.match(result.detail, /chart\/plot/);
-    assert.equal(server.calls.length, 2);
+    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();

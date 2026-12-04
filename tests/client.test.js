@@ -4753,6 +4753,30 @@ test('上课：首帧是「正在备课」而不是白屏，且不借 iframe / �
   assert.ok(source.includes("'data-sa-pane-tab': 'lesson'"), '右栏分段条要有「上课」这一段');
 });
 
+test('上课：头部一行摘要「本节 N 屏 · 方案理由」，超过 40 字截断，无方案就不出', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const summary = lib.lesson.planSummary({
+    screens: [{}, {}, {}, {}, {}, {}],
+    plan: { screens: 6, rationale: '材料只有定义与守恒，两屏讲透、一屏算例，6 屏够' },
+  });
+  assert.equal(summary, '本节 6 屏 · 材料只有定义与守恒，两屏讲透、一屏算例，6 屏够');
+
+  const long = lib.lesson.planSummary({
+    screens: [{}, {}, {}],
+    plan: { rationale: '甲'.repeat(60) },
+  });
+  assert.ok(long.endsWith('…'), '超过 40 字要截断加 …');
+  assert.equal(Array.from(long).filter((ch) => ch === '甲').length, 40);
+  assert.match(long, /^本节 3 屏 · /);
+
+  assert.equal(lib.lesson.planSummary({ screens: [{}, {}] }), '', '没方案（老课）就整行不出');
+  assert.equal(lib.lesson.planSummary(null), '');
+  assert.equal(lib.lesson.planSummary({ screens: [], plan: { rationale: 'x' } }), '', '没屏也不出');
+
+  const source = fs.readFileSync(CLIENT_FILE, 'utf8');
+  assert.ok(source.includes("'data-sa-les-plan': true"), '头部要真的把这一行渲染出来');
+});
+
 test('上课：Markdown 表格渲染成 table，不把竖线露在正文里；解析不出就退回段落', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
   const nodes = lib.lesson.table('| 操作 | 代价 |\n| --- | --- |\n| 取秩 | O(1) |', 'tbl');

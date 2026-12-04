@@ -2776,6 +2776,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 课件头部的一行摘要（2026-12-04 授课 v3）：
+     * `本节 6 屏 · 材料只有定义与守恒，两屏讲透、一屏算例，5 屏够`
+     *
+     * 文案取备课方案的 `plan.rationale`（超过 40 字截断加 …）；老课 / 没方案就整行不出。
+     * 这一行的用处：让用户一眼看出「几屏」是模型按内容判的，不是脚本写死的。
+     */
+    function lessonPlanSummary(lesson) {
+      const total = Array.isArray(lesson?.screens) ? lesson.screens.length : 0;
+      if (total === 0) return '';
+      const rationale = String(lesson?.plan?.rationale ?? '').trim();
+      if (rationale === '') return '';
+      const short = rationale.length > 40 ? `${rationale.slice(0, 40)}…` : rationale;
+      return `本节 ${total} 屏 · ${short}`;
+    }
+
+    /**
      * 课件里的 Markdown 表格 → `<table>`。
      *
      * 为什么单独做：详解正文的 `analysisBlockNodes` 只认标题/列表/段落，不认表格；
@@ -11293,6 +11309,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       }
       // 2026-12-03 A 卡：这里就是原来那张「全屏卡片」的替代品 —— 不再有 mask / dialog / aria-modal，
       // 只是一个铺满面板内容区的视图（.sa-les-pane）。退出上课走分段条或 Esc，所以不再放右上角 ×。
+      const planLine = lessonPlanSummary(lesson);
       return h('div', {
         className: 'sa-les-pane',
         role: 'region',
@@ -11303,6 +11320,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         h('div', null,
           h('h3', null, lesson?.title ?? nodeName),
           h('div', { className: 'sa-muted' }, [node?.chapter, node?.section].filter((item) => item !== undefined && item !== null && String(item) !== '').join(' · ') || '按知识点上的短课')),
+          // v3：这一节几屏、为什么是这几屏（来自模型的备课方案），一行说明
+          planLine !== ''
+            ? h('div', { className: 'sa-muted', 'data-sa-les-plan': true, style: { fontSize: 13, marginTop: 4 } }, planLine)
+            : null,
         // 「换一节」：课件开着的时候，选点列表否则就再也进不去了（分段条只会接着上当前这节）
         typeof onSwitch === 'function'
           ? h('button', {
@@ -17308,6 +17329,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           step: lessonStep,
           score: lessonScore,
           letter: lessonLetter,
+          planSummary: lessonPlanSummary,
           table: lessonTableNodes,
           visual: lessonVisualNodes,
           visualLabel: lessonVisualLabel,
