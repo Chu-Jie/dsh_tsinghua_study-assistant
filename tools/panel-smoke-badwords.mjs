@@ -84,6 +84,11 @@ const isFormulaLike = (block) => FORMULA_RULES.some((rule) => rule.test(block));
 // —— 第 3 步：结构位判定 ——
 
 const UNITS = '条|个|页|天|分钟|分|小时|次|道|项|门|节|章|元|%|％|K|字';
+
+// 量词位只在「块尾 / 标点 / 空白 / 右引号」上收口，才算模板渲染失败的数值位。
+// 2026-12-04 收紧：以前坏词后面只要跟一个量词字就报，「参数 undefined 分两种情况」
+// 「把 NaN 个元素一起丢掉」这类正常中文散文被连坐；量词后还有实字的，一律按正文放行。
+const UNIT_TAIL = '(?=$|[\\s，。、；：！？…·,.;:!?\\-—～"\'”’）)」』】》〉])';
 const escapeToken = (token) => token.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 // 坏词按 token 预编译四条结构位规则；块整体命中一次就报这一次。
@@ -91,8 +96,8 @@ const STRUCTURAL_RULES = TOKENS.map((token) => ({
   token,
   // a) 整块就是坏词（表格单元格、徽标、独立文本块）
   onlyToken: new RegExp(`^${escapeToken(token)}$`, 'u'),
-  // b) 坏词紧跟量词/单位，如「共 NaN 条」「NaN 分钟」「NaN%」
-  withUnit: new RegExp(`${escapeToken(token)}\\s*(?:${UNITS})`, 'u'),
+  // b) 坏词紧跟量词/单位、且量词落在块尾或标点/空白上，如「共 NaN 条」「NaN 分钟」「NaN%」
+  withUnit: new RegExp(`${escapeToken(token)}\\s*(?:${UNITS})${UNIT_TAIL}`, 'u'),
   // c) 冒号 + 块尾，如「用时：NaN」
   afterColon: new RegExp(`[:：]\\s*${escapeToken(token)}\\s*$`, 'u'),
 }));
