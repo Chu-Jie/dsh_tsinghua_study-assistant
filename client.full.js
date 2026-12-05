@@ -2776,19 +2776,142 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 课件头部的一行摘要（2026-12-04 授课 v3）：
-     * `本节 6 屏 · 材料只有定义与守恒，两屏讲透、一屏算例，5 屏够`
+     * 一节课的成绩（v4 诊断式）：诊断 3 题 + 变式 2 题。
      *
-     * 文案取备课方案的 `plan.rationale`（超过 40 字截断加 …）；老课 / 没方案就整行不出。
-     * 这一行的用处：让用户一眼看出「几屏」是模型按内容判的，不是脚本写死的。
+     * `answers` 的键：诊断题用题 id（`d1`），变式题用 `v1` / `v2`。
+     * 返回 {total, answered, correct, diagnose:{total,correct}, variants:{total,correct}}；
+     * **补讲屏的 check 不计分**——它是补课不是考试，答错也不该再把分拉低。
+     */
+    function lessonScoreOf(lesson, answers) {
+      const picked = answers !== null && typeof answers === 'object' ? answers : {};
+      const scoreOf = (list, keyOf) => {
+        let total = 0;
+        let correct = 0;
+        for (let index = 0; index < list.length; index += 1) {
+          const item = list[index];
+          if (item === null || typeof item !== 'object') continue;
+          total += 1;
+          const choice = picked[keyOf(item, index)];
+          if (Number.isInteger(choice) && choice === item.answer) correct += 1;
+        }
+        return { total, correct };
+      };
+      const diagnose = scoreOf(Array.isArray(lesson?.diagnose?.items) ? lesson.diagnose.items : [], (item) => String(item.id ?? ''));
+      const variants = scoreOf(Array.isArray(lesson?.variants?.items) ? lesson.variants.items : [], (item, index) => `v${index + 1}`);
+      return {
+        total: diagnose.total + variants.total,
+        answered: Object.keys(picked).length,
+        correct: diagnose.correct + variants.correct,
+        diagnose,
+        variants,
+      };
+    }
+
+    /** 用户实际翻的屏数上限（含诊断屏与变式屏）。超了这个数就是这条路径写错了。 */
+    const LESSON_PATH_MAX_STEPS = 4;
+
+    /**
+     * 诊断路径（纯函数，前端与测试共用；用户 2026-12-05 的「最多 4 屏」就靠它保证）。
+     *
+     * `diagnoseAnswers`：`[{itemId, choice, correct}]`，按诊断屏顺序；
+     * 补讲屏的 check 结果也用同一形状进来，`itemId` 写成 `<分支 id>#<屏序>`（例如 `b1#1`）——
+     * 这样「第 1 屏答错 → 进第 2 屏」不用再单独传一个参数。
+     *
+     * 规则（写死）：
+     *   1. 诊断屏永远是第 1 屏；3 题全对 → 直接进变式（共 2 屏）；
+     *   2. 有错时**只走第一个错项**对应的那支补讲，其余错项进 `skipped`；
+     *   3. 补讲第 1 屏的 check 答对 → 进变式；答错 → 第 2 屏；第 2 屏再错 → 直接进变式，
+     *      **不许 loop 回第 1 屏**，并在 `skipped` 里标 `{branchId, tag, reason:'still-wrong'}`；
+     *   4. `steps.length` 必须 ≤4，出口自检（超了就抛，绝不悄悄多给一屏）。
+     */
+    function resolveLessonPath(lesson, diagnoseAnswers = []) {
+      const items = Array.isArray(lesson?.diagnose?.items) ? lesson.diagnose.items : [];
+      const branches = Array.isArray(lesson?.branches) ? lesson.branches : [];
+      const answerMap = new Map();
+      (Array.isArray(diagnoseAnswers) ? diagnoseAnswers : []).forEach((entry) => {
+        if (entry === null || typeof entry !== 'object') return;
+        const id = String(entry.itemId ?? '');
+        if (id !== '') answerMap.set(id, entry);
+      });
+      const answerOf = (id) => (answerMap.has(String(id)) ? answerMap.get(String(id)) : null);
+
+      const steps = [{ type: 'diagnose' }];
+      const wrongTags = [];
+      const skipped = [];
+      let firstWrong = null;
+      for (const item of items) {
+        if (item === null || typeof item !== 'object') continue;
+        const entry = answerOf(item.id);
+        // 没答（choice 为 null）也算错：诊断屏是「答完才判」，判完还没选就是没会
+        const correct = entry !== null && entry.correct === true;
+        if (!correct) {
+          wrongTags.push(String(item.tag ?? ''));
+          if (firstWrong === null) firstWrong = item;
+        }
+      }
+      const allCorrect = firstWrong === null;
+      if (!allCorrect) {
+        const branch = branches.find((item) => item !== null && typeof item === 'object'
+          && String(item.forItem ?? '') === String(firstWrong.id ?? '')) ?? null;
+        if (branch === null) {
+          // 兜底：数据里这支没备上，不硬造一屏，直接进变式（结课页会说明）
+          skipped.push({ branchId: String(firstWrong.branch ?? ''), tag: String(firstWrong.tag ?? ''), reason: 'missing-branch' });
+        } else {
+          const branchId = String(branch.id ?? '');
+          steps.push({ type: 'teach', branchId, round: 1 });
+          const first = answerOf(`${branchId}#1`);
+          if (first !== null && first.correct === false) {
+            steps.push({ type: 'teach', branchId, round: 2 });
+            const second = answerOf(`${branchId}#2`);
+            if (second !== null && second.correct === false) {
+              skipped.push({ branchId, tag: String(firstWrong.tag ?? ''), reason: 'still-wrong' });
+            }
+          }
+          // 其余错项：4 屏上限内不再走，结课页一行说明
+          for (const item of items) {
+            if (item === firstWrong) continue;
+            const entry = answerOf(item.id);
+            if (entry !== null && entry.correct === true) continue;
+            skipped.push({ branchId: String(item.branch ?? ''), tag: String(item.tag ?? ''), reason: 'limit' });
+          }
+        }
+      }
+      steps.push({ type: 'variant' });
+      if (steps.length > LESSON_PATH_MAX_STEPS) {
+        throw new Error(`lesson path 超过 ${LESSON_PATH_MAX_STEPS} 屏（${steps.length} 屏）`);
+      }
+      return { steps, wrongTags, skipped, allCorrect };
+    }
+
+    /** 路径的一行摘要（头部 / 测试用）：`共 4 屏 · 补讲 2 屏 · 跳过 1 处`。 */
+    function lessonPathSummary(path) {
+      const steps = Array.isArray(path?.steps) ? path.steps : [];
+      if (steps.length === 0) return '';
+      const teach = steps.filter((step) => step?.type === 'teach').length;
+      const skipped = Array.isArray(path?.skipped) ? path.skipped.length : 0;
+      const parts = [`共 ${steps.length} 屏`];
+      if (teach === 0) parts.push('全对，直接变式');
+      else parts.push(`补讲 ${teach} 屏`);
+      if (skipped > 0) parts.push(`跳过 ${skipped} 处`);
+      return parts.join(' · ');
+    }
+
+    /**
+     * 课件头部的一行摘要（v4 诊断式）：
+     * `诊断 3 题 · 补讲 3 支 · 变式 2 题 · 定义与守恒最容易混…`
+     *
+     * 文案取诊断方案的 `plan.rationale`（超过 30 字截断加 …）；老课 / 没方案就只出前三段。
      */
     function lessonPlanSummary(lesson) {
-      const total = Array.isArray(lesson?.screens) ? lesson.screens.length : 0;
-      if (total === 0) return '';
+      const items = Array.isArray(lesson?.diagnose?.items) ? lesson.diagnose.items.length : 0;
+      const branches = Array.isArray(lesson?.branches) ? lesson.branches.length : 0;
+      const variants = Array.isArray(lesson?.variants?.items) ? lesson.variants.items.length : 0;
+      if (items === 0 && branches === 0 && variants === 0) return '';
+      const head = `诊断 ${items} 题 · 补讲 ${branches} 支 · 变式 ${variants} 题`;
       const rationale = String(lesson?.plan?.rationale ?? '').trim();
-      if (rationale === '') return '';
-      const short = rationale.length > 40 ? `${rationale.slice(0, 40)}…` : rationale;
-      return `本节 ${total} 屏 · ${short}`;
+      if (rationale === '') return head;
+      const short = rationale.length > 30 ? `${rationale.slice(0, 30)}…` : rationale;
+      return `${head} · ${short}`;
     }
 
     /**
@@ -3558,10 +3681,16 @@ window.__ModuleLoader__.load({
 body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"]{--sa-focus-paper:var(--dsw-static-neutral-bluish-875, #232324);--sa-focus-paper-base:#232324}
 /* 护眼模式（2026-11-17 C1feat）：只作用于学习模式面。开＝在 [data-study-mode="true"] 上再挂 data-eye-care="true"，
    用 --sa-eye-bg / --sa-eye-fg 覆盖纸底色与文字色；关＝属性不出现，完全沿用上面的默认纸底（零影响）。
-   浅色主题：米黄底 + 暖黑字（减轻蓝光、久看不累）。暗色主题：暖深底 + 暖米字，避免暗色下铺亮米黄刺眼。
-   竖条 .sa-focus-header 背景引用 --sa-focus-paper-base，会自动跟随米黄/暖深底，与正文同色系。 */
-.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#f5ebd0;--sa-eye-fg:#2b2b26;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
-body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#2e2a20;--sa-eye-fg:#e8e2cf;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
+   浅色主题：暖宣纸底 + 暖墨字。暗色主题：暖墨底 + 暖宣纸字，避免暗色下铺亮纸刺眼。
+   竖条 .sa-focus-header 背景引用 --sa-focus-paper-base，会自动跟随纸底，与正文同色系。
+   配色取自 2026-12-05 第 4 轮「暖墨」方案（用户选定）。旧版米黄/暖深那套饱和度偏高，
+   暗色下读作泥棕黑、字近纯白（对比度约 11:1，夜里看有光晕），已整体换掉。
+   关键在压低饱和度：暖墨底 HSL(30°, 9%, 14%)，暖而不泥；旧版是 HSL(45°, 18%, 15%)，同明度下显脏。
+   现对比度：浅色约 12.5:1、暗色约 9.4:1，都在长读舒适区。
+   全屏其余颜色一律由这两个变量派生（次要文字 = 字色 65%、描边 = 字色 18%、卡片底 = 字色 7%…），
+   改配色只需改下面这两行的四个值。 */
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#f1ece3;--sa-eye-fg:#2b2824;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
+body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#262320;--sa-eye-fg:#cfc8ba;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
 /* 正文容器让位（2026-11-17 C1feat 返修）：正文卡 .sa-card / .sa-node-detail 自带 background:var(--dsw-alias-bg-layer-1)（:2082），
    会把下层米黄纸底盖成白/灰 —— 这是「中间颜色基本没变」的成因。护眼时把这些卡的背景改成透明/竖条纸色，
    让米黄（浅）/暖深（暗）纸底透出来，文字与标题也统一成暖黑/暖米色；边框改暖色调降突兀。 */
@@ -3577,12 +3706,12 @@ body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card strong{color:var(--sa-eye-fg)}
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-muted{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
 /* 上课视图跟纸色（2026-12-05 第 1 轮 · 唯一主题）。右栏 .sa-focus-chat 是 .sa-learning-layout 的兄弟（:14089 / :14235），
-   不是 .sa-reader-pane 的后代 —— 上面 :3563 / :3564 挂在阅读面上的 --sa-eye-bg / --sa-eye-fg 继承不到右栏，
-   于是护眼开着时中间讲义是米黄、右栏上课 pane 是纯白，中缝一条硬竖缝（见改前截图）。
+   不是 .sa-reader-pane 的后代 —— 上面挂在阅读面上的 --sa-eye-bg / --sa-eye-fg 继承不到右栏，
+   于是护眼开着时中间讲义是纸色、右栏上课 pane 是纯白，中缝一条硬竖缝（见改前截图）。
    这里在 .sa-root 上把同一套护眼色再给一次（浅/深成对），供右栏读。
-   :3563 / :3564 的选择器与取值被 tests/client.test.js:3351-3354 逐字锁死、不能改成从根上读，故此处重复这四个色值。 */
-.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#f5ebd0;--sa-eye-fg:#2b2b26}
-body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#2e2a20;--sa-eye-fg:#e8e2cf}
+   这四个色值必须与上面阅读面那两行保持一致（2026-12-05 第 4 轮同批换成暖墨），改配色时两处一起改。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#f1ece3;--sa-eye-fg:#2b2824}
+body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#262320;--sa-eye-fg:#cfc8ba}
 /* 问题 1：上课 pane 的底色与正文色跟纸走（原来是宿主 bg-layer-1 / label-primary）。 */
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-pane{background:var(--sa-eye-bg);color:var(--sa-eye-fg)}
 /* 问题 2：上课 pane 的次要文字跟暖黑走（原来写死 label-secondary 冷灰；:3578 的暖色化只覆盖阅读面子树）。 */
@@ -3795,6 +3924,11 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-focus-header .sa-rail-more-toggle{
   background:transparent;border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .sa-focus-header .sa-rail-more-toggle{justify-content:flex-start;text-align:left;min-height:28px;font-size:13px}
+/* 「收起左栏」是布局开关不是学习动作：缩成标题下的一个小字按钮，别占主操作的位置 */
+.sa-focus-header .sa-btn[data-sa-hide="left"]{
+  align-self:flex-start;min-height:24px;padding:2px 6px;font-size:12px;
+  border-color:transparent;color:var(--dsw-alias-label-tertiary)}
+.sa-focus-header .sa-btn[data-sa-hide="left"]:hover{background:var(--dsw-alias-interactive-bg-hover)}
 
 /* 4) 折叠：收起时只藏 AI 材料 / 字号 / 护眼 三项 */
 .sa-focus-header[data-rail-more="closed"] .sa-ai-export,
@@ -3803,6 +3937,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 
 /* 5) 护眼：竖条里的按钮跟纸色，主操作用纸墨两色反色 */
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-study-slot{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+/* 护眼下两条例外：高光索引不是卡片（不要边），收起左栏是布局开关（不要边） */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-study-marks,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn[data-sa-hide="left"]{border-color:transparent}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn[data-sa-hide="left"]{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn:not(.primary){
   background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.sa-clock-btn,
@@ -11489,27 +11627,40 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       'retell-truncated': '这次没讲完（输出被截断），再点一次「换个说法」。',
     };
 
+    /**
+     * 上课视图（2026-12-05 v4 诊断式）：诊断 3 题 → 只补第一个错项那一段（2 屏）→ 变式 2 题。
+     *
+     * 用户原话：「与其做考核式，不如直接出几道题，最后根据选择给相应位置的讲义」。
+     * 所以这里删掉了 v3 的「每屏先猜（ask）+ 长讲义自由翻页」，换成：
+     *   - 3 道诊断题**答完才一次性判**（只标 ✓/✗，不公布答案）；
+     *   - 只有**第一个错项**那一支补讲会被打开，其余错项记进 skipped（结课页一行说明，不展开）；
+     *   - 补讲屏答错**立刻**给正确答案与解析（补课不是考试）；第 2 屏再错直接进变式，不许 loop 回第 1 屏；
+     *   - 每屏最多 4 屏（`resolveLessonPath` 出口自检），不再有「上一屏 / 下一屏」自由翻页。
+     *
+     * 形态仍是**面板里的一个视图**（.sa-les-pane，不是 position:fixed 遮罩）；
+     * 数据 GET /lesson/get 先看缓存，v1~v3 老缓存一律提示「重做一次」（不自动覆盖）。
+     */
     function LessonOverlay({ node, onClose, onFinished, active = true, onSwitch = null }) {
       const nodeId = String(node?.id ?? '');
       const nodeName = String(node?.name ?? '这个知识点');
       const [phase, setPhase] = useState('loading');
       const [lesson, setLesson] = useState(null);
       const [error, setError] = useState('');
-      const [step, setStep] = useState({
-        index: 0,
-        total: 0,
-        answers: {},
-        showResult: {},
-        revealed: {},
-        picks: {},
-        startedAt: Date.now(),
-        finished: false,
-      });
+      // 诊断屏的作答（key = 诊断题 id）与「3 题一起判」的标记
+      const [answers, setAnswers] = useState({});
+      const [judged, setJudged] = useState(false);
+      // 补讲屏的 check（key = `${分支 id}#${屏序}`）；变式题（key = v1 / v2）
+      const [teachAnswers, setTeachAnswers] = useState({});
+      const [variantAnswers, setVariantAnswers] = useState({});
+      const [stepIndex, setStepIndex] = useState(0);
+      const [startedAt, setStartedAt] = useState(() => Date.now());
       const [run, setRun] = useState(null);
       // 结课判「过 / 没过」（2026-12-05）：'' = 还没答；'saving'；'pass' / 'fail' = 已记；'error'
       const [verdict, setVerdict] = useState('');
       const [verdictError, setVerdictError] = useState('');
-      // 「没讲清，换个说法」（v2）：每屏的历史、展开状态、输入框、正在替换成哪一条
+      // 旧版缓存：显示「这节课是旧版格式，需要重做一次」，不自动覆盖用户的旧课
+      const [staleNote, setStaleNote] = useState(false);
+      // 「没讲清，换个说法」：key 是**摊平后的屏号**（b1 两屏 = 0/1，b2 = 2/3，b3 = 4/5）
       const [retells, setRetells] = useState({});
       const [retellShow, setRetellShow] = useState({});
       const [retellOpen, setRetellOpen] = useState(false);
@@ -11520,35 +11671,59 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const abortRef = useRef(null);
       const mountedRef = useRef(true);
 
-      const screens = Array.isArray(lesson?.screens) ? lesson.screens : [];
-      const total = screens.length;
-      const index = total > 0 ? Math.max(0, Math.min(total - 1, step.index)) : 0;
-      const screen = total > 0 ? screens[index] : null;
-      const choice = screen !== null ? step.answers[String(index)] : undefined;
-      const answered = Number.isInteger(choice);
-      const correct = answered && screen !== null && choice === screen.check.answer;
-      const score = lessonScore(step, screens);
+      const items = Array.isArray(lesson?.diagnose?.items) ? lesson.diagnose.items : [];
+      const branches = Array.isArray(lesson?.branches) ? lesson.branches : [];
+      const variants = Array.isArray(lesson?.variants?.items) ? lesson.variants.items : [];
+
+      // 诊断题的作答 → `[{itemId, choice, correct}]`；补讲屏答过的 check 也按同一形状拼进来
+      const pathEntries = [];
+      for (const item of items) {
+        const key = String(item?.id ?? '');
+        const choice = Number.isInteger(answers[key]) ? answers[key] : null;
+        pathEntries.push({ itemId: key, choice, correct: choice !== null && choice === item.answer });
+      }
+      for (const branch of branches) {
+        const branchId = String(branch?.id ?? '');
+        const screens = Array.isArray(branch?.screens) ? branch.screens : [];
+        for (let round = 1; round <= screens.length; round += 1) {
+          const key = `${branchId}#${round}`;
+          if (!Number.isInteger(teachAnswers[key])) continue;
+          pathEntries.push({ itemId: key, choice: teachAnswers[key], correct: teachAnswers[key] === screens[round - 1]?.check?.answer });
+        }
+      }
+      const path = lesson !== null ? resolveLessonPath(lesson, pathEntries) : { steps: [{ type: 'diagnose' }], skipped: [], wrongTags: [], allCorrect: false };
+      const total = path.steps.length;
+      const index = Math.max(0, Math.min(total - 1, stepIndex));
+      const step = path.steps[index] ?? null;
+      const score = lessonScoreOf(lesson, { ...answers, ...variantAnswers });
+
+      /** 补讲屏在缓存里的摊平序号（与 `lessonTeachScreens` 的服务端口径一致）。 */
+      const flatIndexOf = (branchId, round) => {
+        const branchIndex = branches.findIndex((item) => String(item?.id ?? '') === String(branchId));
+        return (branchIndex >= 0 ? branchIndex : 0) * 2 + (round - 1);
+      };
 
       const applyLesson = (next) => {
         if (!mountedRef.current) return;
-        const nextScreens = Array.isArray(next?.screens) ? next.screens : [];
         // 缓存里可能带上次的「换个说法」（`retells` 是可选字段）：打开就能看见历史
         const initialRetells = {};
-        nextScreens.forEach((item, screenIndex) => {
-          const list = lessonRetellsOf(item);
-          if (list.length > 0) initialRetells[String(screenIndex)] = list;
+        let flatIndex = 0;
+        (Array.isArray(next?.branches) ? next.branches : []).forEach((branch) => {
+          (Array.isArray(branch?.screens) ? branch.screens : []).forEach((screen) => {
+            const list = lessonRetellsOf(screen);
+            if (list.length > 0) initialRetells[String(flatIndex)] = list;
+            flatIndex += 1;
+          });
         });
         setLesson(next);
-        setStep({
-          index: 0,
-          total: nextScreens.length,
-          answers: {},
-          showResult: {},
-          revealed: {},
-          picks: {},
-          startedAt: Date.now(),
-          finished: false,
-        });
+        setAnswers({});
+        setJudged(false);
+        setTeachAnswers({});
+        setVariantAnswers({});
+        setStepIndex(0);
+        setStartedAt(Date.now());
+        setRun(null);
+        setStaleNote(false);
         setRetells(initialRetells);
         setReplaced({});
         setRetellShow({});
@@ -11565,6 +11740,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         try {
           const cached = await getStudy('/lesson/get', { node: nodeId });
           if (cached?.ok === true && cached.cached === true && cached.lesson !== null) {
+            // 旧版格式（v1~v3）：不自动重做，先问一次 —— 用户可能还想对照老课
+            if (cached.lesson.schemaVersion !== 4) {
+              setLesson(cached.lesson);
+              setStaleNote(true);
+              setPhase('stale');
+              return;
+            }
             applyLesson(cached.lesson);
             return;
           }
@@ -11606,56 +11788,34 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [nodeId]);
 
-      // 键盘（卡 4.1）：→ / 空格 下一屏、← 上一屏、Esc 退出上课视图回到聊天（不是关整个面板）。
-      // 只在「真在上课」时接管：藏到聊天后面时不许抢键，否则聊天框里按 Esc 会被吞掉。
+      // 键盘：Esc 退出上课视图（回到聊天）。v4 不再有自由翻页，所以 → / ← 不再抢键。
       useEffect(() => {
         if (active !== true) return undefined;
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
         const onKeyDown = (event) => {
-          const tag = String(event?.target?.tagName ?? '').toUpperCase();
           const key = event?.key;
-          // 输入框里打字 / 焦点在按钮上按空格 —— 都让给控件自己，别把「选这一项」变成「翻屏」
+          if (key !== 'Escape') return;
+          const tag = String(event?.target?.tagName ?? '').toUpperCase();
           if (tag === 'INPUT' || tag === 'TEXTAREA' || event?.target?.isContentEditable === true) return;
-          if (key === 'Escape') {
-            if (typeof event.preventDefault === 'function') event.preventDefault();
-            onClose?.();
-            return;
-          }
-          if (phase !== 'ready') return; // 备课中 / 结课页只认 Esc
-          if (key === 'ArrowLeft') {
-            if (typeof event.preventDefault === 'function') event.preventDefault();
-            go('prev');
-            return;
-          }
-          if (key === 'ArrowRight' || key === ' ' || key === 'Spacebar') {
-            if (tag === 'BUTTON') return;
-            if (typeof event.preventDefault === 'function') event.preventDefault();
-            go('next');
-          }
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          onClose?.();
         };
         document.addEventListener('keydown', onKeyDown);
         return () => document.removeEventListener('keydown', onKeyDown);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [active, onClose, phase]);
+      }, [active, onClose]);
 
-      const choose = (option) => setStep((prev) => lessonStep(prev, { type: 'answer', option, index }));
-      const go = (direction) => setStep((prev) => lessonStep(prev, direction));
-      // 「先问后讲」：选了某个猜想才展开正文（不判对错，只回显「你选了：X」）
-      const revealAsk = (option) => setStep((prev) => lessonStep(prev, { type: 'reveal', option, index }));
+      const next = () => {
+        setStepIndex((value) => Math.min(total - 1, value + 1));
+      };
 
-      /**
-       * 请求一次「换个说法」。
-       *
-       * 结果由服务端写进授课缓存（每屏最多 5 条），这里只负责把它显示出来；
-       * **绝不覆盖 `screen.body`** —— 替换只在当次显示层生效，原文永远还在。
-       */
-      const submitRetell = async () => {
+      // 「换个说法」：只在补讲屏出现；请求结果由服务端写缓存，这里只显示
+      const submitRetell = async (flatIndex) => {
         if (retellBusy) return;
-        const key = String(index);
+        const key = String(flatIndex);
         setRetellBusy(true);
         setRetellError('');
         try {
-          const result = await postStudy('/lesson/retell', { nodeId, screenIndex: index, complaint: retellText });
+          const result = await postStudy('/lesson/retell', { nodeId, screenIndex: flatIndex, complaint: retellText });
           if (result?.ok !== true) {
             const reason = LESSON_ERROR_TEXT[result?.error] ?? result?.detail ?? result?.error ?? `HTTP ${result?.status ?? '?'}`;
             throw new Error(reason);
@@ -11665,7 +11825,6 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             : lessonRetellsOf({ retells: [result.retell] });
           if (!mountedRef.current) return;
           setRetells((prev) => ({ ...prev, [key]: list }));
-          // 刚返回的这一条先替上去：用户点「换个说法」就是想立刻看到新讲法
           setReplaced((prev) => ({ ...prev, [key]: Math.max(0, list.length - 1) }));
           setRetellShow((prev) => ({ ...prev, [key]: true }));
           setRetellOpen(false);
@@ -11677,17 +11836,23 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         }
       };
 
+      /** 交卷：诊断 + 变式算分记账（补讲屏不计分），然后进结课页。 */
       const finish = async () => {
-        if (phase === 'saving') return;
-        const finalScore = lessonScore(step, screens);
-        const seconds = Math.max(1, Math.round((Date.now() - (Number.isFinite(step.startedAt) ? step.startedAt : Date.now())) / 1000));
-        const mistakes = screens
-          .map((item, screenIndex) => {
-            const picked = step.answers[String(screenIndex)];
-            if (!Number.isInteger(picked) || picked === item?.check?.answer) return '';
-            return String(item?.check?.explain ?? '');
-          })
-          .filter((item) => item !== '');
+        if (phase === 'saving' || phase === 'done') return;
+        const finalScore = lessonScoreOf(lesson, { ...answers, ...variantAnswers });
+        const seconds = Math.max(1, Math.round((Date.now() - (Number.isFinite(startedAt) ? startedAt : Date.now())) / 1000));
+        const mistakes = [];
+        variants.forEach((item, variantIndex) => {
+          const picked = variantAnswers[`v${variantIndex + 1}`];
+          if (Number.isInteger(picked) && picked !== item?.answer) mistakes.push(String(item?.explain ?? ''));
+        });
+        for (const branch of branches) {
+          const branchId = String(branch?.id ?? '');
+          (Array.isArray(branch?.screens) ? branch.screens : []).forEach((screen, screenIndex) => {
+            const picked = teachAnswers[`${branchId}#${screenIndex + 1}`];
+            if (Number.isInteger(picked) && picked !== screen?.check?.answer) mistakes.push(String(screen?.check?.explain ?? ''));
+          });
+        }
         setPhase('saving');
         try {
           const result = await postStudy('/lesson/progress', {
@@ -11695,7 +11860,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             seconds,
             completed: true,
             checks: { total: finalScore.total, correct: finalScore.correct },
-            mistakes,
+            mistakes: mistakes.filter((item) => item !== ''),
           });
           setRun({ score: finalScore, seconds, result });
         } catch (failure) {
@@ -11705,7 +11870,6 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             result: { ok: false, error: String(failure?.message ?? failure) },
           });
         }
-        setStep((prev) => lessonStep(prev, 'finish'));
         if (mountedRef.current) setPhase('done');
       };
 
@@ -11725,8 +11889,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         if (verdict === 'saving' || verdict === 'pass' || verdict === 'fail') return;
         setVerdict('saving');
         setVerdictError('');
-        const finalScore = lessonScore(step, screens);
-        const finalIndex = total > 0 ? Math.max(0, Math.min(total - 1, step.index)) : 0;
+        const finalScore = lessonScoreOf(lesson, { ...answers, ...variantAnswers });
         try {
           const result = await postStudy('/lesson/progress', {
             node: nodeId,
@@ -11734,7 +11897,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             completed: true,
             checks: { total: finalScore.total, correct: finalScore.correct },
             passed,
-            screenIndex: finalIndex,
+            screenIndex: Math.max(0, total - 1),
           });
           if (result?.ok !== true) {
             const reason = LESSON_ERROR_TEXT[result?.error] ?? result?.detail ?? result?.error ?? `HTTP ${result?.status ?? '?'}`;
@@ -11747,6 +11910,45 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           setVerdict('error');
           setVerdictError(String(failure?.message ?? failure));
         }
+      };
+
+      // 第 3 问选的是「成绩落盘」：重开这节课时，第一屏要能看见上次对几题、什么时候上的
+      const lastRun = lesson?.lastRun ?? null;
+      const lastRunValid = lastRun !== null && lastRun !== undefined
+        && Number.isInteger(lastRun?.checks?.correct) && Number.isInteger(lastRun?.checks?.total);
+      let lastRunWhen = '';
+      if (lastRunValid) {
+        try {
+          const at = new Date(String(lastRun.at ?? ''));
+          lastRunWhen = Number.isNaN(at.getTime())
+            ? String(lastRun.at ?? '')
+            : at.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        } catch (error) { lastRunWhen = ''; }
+      }
+      const lastRunLine = lastRunValid
+        ? h('div', { className: 'sa-les-lastrun' },
+          `上次：${lastRun.checks.correct}/${lastRun.checks.total} 题答对${lastRunWhen !== '' ? ` · ${lastRunWhen}` : ''}`)
+        : null;
+
+      /** 一条单选题（诊断题 / 补讲 check / 变式题共用）：选项 + 判完后的反馈。 */
+      const questionBlock = (item, options, picked, options2 = null) => {
+        const opts = Array.isArray(options) ? options : [];
+        return h('div', { className: 'sa-les-check' },
+          h('div', { className: 'sa-les-q' }, item?.question),
+          ...opts.map((option, optionIndex) => h('button', {
+            key: optionIndex,
+            type: 'button',
+            className: `sa-btn sa-les-opt${optionIndex === picked ? ' primary' : ''}`,
+            disabled: Number.isInteger(picked),
+            onClick: () => options2?.(optionIndex),
+          }, `${lessonLetter(optionIndex)}. ${option}`)));
+      };
+
+      const feedbackBlock = (item, picked) => {
+        const correct = Number.isInteger(picked) && picked === item?.answer;
+        return h('div', { className: `sa-les-feedback ${correct ? 'is-correct' : 'is-wrong'}`, role: 'status' },
+          h('strong', null, correct ? '答对了' : `正确答案是 ${lessonLetter(item?.answer)}`),
+          h('div', null, String(item?.explain ?? '')));
       };
 
       let body = null;
@@ -11764,6 +11966,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 close();
               },
             }, '取消')));
+      } else if (phase === 'stale') {
+        body = h('div', { className: 'sa-les-state' },
+          h('h3', null, '这节课是旧版格式，需要重做一次'),
+          h('p', { className: 'sa-muted' }, '旧版是「讲义翻页」，新版改成「先做 3 题、只补你错的那一段、再用 2 道变式验」。重新生成约 30 秒。'),
+          h('div', { className: 'sa-les-actions' },
+            h('button', { className: 'sa-btn primary', onClick: () => load(true) }, '重做一次'),
+            h('button', { className: 'sa-btn', onClick: close }, '先不重做')));
       } else if (phase === 'error') {
         body = h('div', { className: 'sa-les-state' },
           h('h3', null, '备课没成功'),
@@ -11771,13 +11980,25 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           h('div', { className: 'sa-les-actions' },
             h('button', { className: 'sa-btn primary', onClick: () => load(true) }, '重试'),
             h('button', { className: 'sa-btn', onClick: close }, '回聊天')));
-      } else if (phase === 'done') {
-        const takeaways = Array.isArray(lesson?.summary?.takeaways) ? lesson.summary.takeaways : [];
+      } else if (phase === 'done' || phase === 'saving') {
+        const takeaways = Array.isArray(lesson?.takeaways) ? lesson.takeaways : [];
+        const finalScore = run?.score ?? score;
+        const teachCount = path.steps.filter((item) => item?.type === 'teach').length;
         const resultOk = run?.result?.ok === true;
+        const skippedLines = path.skipped
+          .filter((item) => item?.reason !== 'still-wrong')
+          .map((item) => `另外你在「${item.tag || '另一类'}」上也没对，下次再练。`);
+        const stillWrong = path.skipped.some((item) => item?.reason === 'still-wrong')
+          ? `「${(path.skipped.find((item) => item?.reason === 'still-wrong')?.tag) || '这一支'}」第 2 屏还是没答对，先记结论，下次再来。`
+          : null;
         body = h('div', { className: 'sa-les-done' },
           h('div', { className: 'sa-les-kicker' }, '上课结束'),
           h('h3', { className: 'sa-les-title' }, lesson?.title ?? nodeName),
-          h('div', { className: 'sa-les-score' }, `${run?.score?.correct ?? score.correct} / ${run?.score?.total ?? score.total} 题答对`),
+          h('div', { className: 'sa-les-score', 'data-sa-les-score': true },
+            `诊断 ${finalScore.diagnose.correct}/${finalScore.diagnose.total} · 补讲 ${teachCount} 屏 · 变式 ${finalScore.variants.correct}/${finalScore.variants.total}`),
+          skippedLines.length > 0 || stillWrong !== null
+            ? h('p', { className: 'sa-muted' }, ...[...skippedLines, stillWrong].filter(Boolean).join(' '))
+            : null,
           takeaways.length > 0
             ? h('div', null,
               h('div', { className: 'sa-muted' }, '这一节要记住：'),
@@ -11786,7 +12007,6 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           resultOk
             ? h('p', { className: 'sa-muted' }, `已记进学习记录：${run?.seconds ?? 0} 秒，掌握度跟着涨了一档。`)
             : h('p', { className: 'sa-error' }, `成绩没写进学习记录（${run?.result?.error ?? '未知原因'}），但课上完了。`),
-          // 结课判「过 / 没过」：写回 学习行为.json，明天的「今天该学什么」会照它排（没过 → 重来）。
           h('p', { className: 'sa-muted' }, '这节课过了吗？判过会记进学习行为，明天的路线照它排。'),
           h('div', { className: 'sa-les-actions' },
             h('button', {
@@ -11804,187 +12024,192 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             : null,
           h('div', { className: 'sa-les-actions' },
             h('button', { className: 'sa-btn', onClick: finishAndClose }, '回到知识点')));
-      } else if (screen !== null) {
-        const goals = index === 0 && Array.isArray(lesson?.goals) ? lesson.goals : [];
-        const options = Array.isArray(screen.check?.options) ? screen.check.options : [];
-        // v2「先问后讲」：这一屏有没有问、问过没有、选了哪一个
-        const ask = screen.ask !== null && typeof screen.ask === 'object' && String(screen.ask.question ?? '') !== ''
-          ? screen.ask
-          : null;
-        const askOptions = ask !== null && Array.isArray(ask.options) ? ask.options : [];
-        const key = String(index);
-        const isRevealed = ask === null || step.revealed?.[key] === true;
-        const pick = ask !== null && Number.isInteger(step.picks?.[key]) ? step.picks[key] : null;
-        // 「换个说法」历史：以本地 state 为准（刚请求回来的那条还没进 lesson 对象）
-        const history = Array.isArray(retells[key]) ? retells[key] : lessonRetellsOf(screen);
-        const current = Number.isInteger(replaced[key]) && history[replaced[key]] !== undefined ? replaced[key] : null;
-        // ⚠ 只换「这次显示」：screen.body 是课件原文，一个字节都不改
-        const shownBody = current !== null ? String(history[current].body ?? screen.body) : screen.body;
-        const showHistory = retellShow[key] === true;
-        const visualNodes = isRevealed ? lessonVisualNodes(screen.visual, `les-visual-${index}`) : [];
-        // 第 3 问选的是「成绩落盘」：重开这节课时，第一屏要能看见上次对几题、什么时候上的
-        const lastRun = index === 0 ? lesson?.lastRun : null;
-        const lastRunValid = lastRun !== null && lastRun !== undefined
-          && Number.isInteger(lastRun?.checks?.correct) && Number.isInteger(lastRun?.checks?.total);
-        let lastRunWhen = '';
-        if (lastRunValid) {
-          try {
-            const at = new Date(String(lastRun.at ?? ''));
-            lastRunWhen = Number.isNaN(at.getTime())
-              ? String(lastRun.at ?? '')
-              : at.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-          } catch (error) { lastRunWhen = ''; }
-        }
-
-        const askBlock = ask !== null && isRevealed !== true
-          ? h('div', { className: 'sa-les-ask', 'data-sa-les-ask': true },
-            h('div', { className: 'sa-les-ask-q' }, String(ask.question ?? '')),
-            h('div', { className: 'sa-les-ask-opts' }, ...askOptions.map((option, optionIndex) => h('button', {
-              key: optionIndex,
-              type: 'button',
-              className: 'sa-btn sa-les-opt',
-              onClick: () => revealAsk(optionIndex),
-            }, `${lessonLetter(optionIndex)}. ${option}`))),
-            String(ask.hint ?? '') !== ''
-              ? h('div', { className: 'sa-les-ask-hint' }, `提示：${ask.hint}`)
-              : null,
-            h('div', { className: 'sa-les-ask-hint' }, '先猜一下，选哪个都行 —— 选完再往下看。'))
-          : null;
-
-        const pickLine = ask !== null && isRevealed === true && pick !== null && askOptions[pick] !== undefined
-          ? h('div', { className: 'sa-les-ask-pick' }, '你选了：', h('b', null, String(askOptions[pick])))
-          : null;
-
-        const retellCard = isRevealed && history.length > 0
-          ? h('div', { className: 'sa-les-retell-card' },
-            h('div', { className: 'sa-les-retell-head' },
-              h('button', {
+        footer = null;
+      } else if (step !== null && step.type === 'diagnose') {
+        const allAnswered = items.length > 0 && items.every((item) => Number.isInteger(answers[String(item.id)]));
+        const diagCorrect = items.filter((item) => Number.isInteger(answers[String(item.id)]) && answers[String(item.id)] === item.answer).length;
+        body = h('div', { className: 'sa-les-screen', 'data-sa-les-step': 'diagnose' },
+          h('div', { className: 'sa-les-kicker' }, `诊断 · ${items.length} 题 · 第 1 / ${total} 屏`),
+          h('h3', { className: 'sa-les-title' }, lesson?.title ?? nodeName),
+          String(lesson?.diagnose?.intro ?? '') !== ''
+            ? h('div', { className: 'sa-muted' }, String(lesson.diagnose.intro))
+            : null,
+          lastRunLine,
+          ...items.map((item, itemIndex) => {
+            const key = String(item?.id ?? '');
+            const picked = Number.isInteger(answers[key]) ? answers[key] : null;
+            const correct = picked !== null && picked === item.answer;
+            return h('div', { key, className: 'sa-les-check', 'data-sa-les-diag': true },
+              h('div', { className: 'sa-les-q' }, `第 ${itemIndex + 1} 题 · ${String(item?.tag ?? '')}｜${String(item?.question ?? '')}`),
+              ...(Array.isArray(item?.options) ? item.options : []).map((option, optionIndex) => h('button', {
+                key: optionIndex,
                 type: 'button',
-                className: 'sa-les-retell-btn',
-                'aria-expanded': showHistory === true ? 'true' : 'false',
-                onClick: () => setRetellShow((prev) => ({ ...prev, [key]: showHistory !== true })),
-              }, `上次的换个说法（${history.length} 条）${showHistory === true ? ' · 收起' : ''}`),
-              current !== null
-                ? h('button', {
+                className: `sa-btn sa-les-opt${optionIndex === picked ? ' primary' : ''}`,
+                disabled: judged,
+                onClick: () => setAnswers((prev) => ({ ...prev, [key]: optionIndex })),
+              }, `${lessonLetter(optionIndex)}. ${option}`)),
+              judged
+                ? h('div', { className: `sa-les-feedback ${correct ? 'is-correct' : 'is-wrong'}`, role: 'status' },
+                  h('strong', null, correct ? '✓ 对了' : '✗ 错了'),
+                  h('div', null, correct ? '' : '记住这个错，下一屏只讲这里。'))
+                : null);
+          }),
+          judged
+            ? h('p', { className: 'sa-muted' }, `诊断对了 ${diagCorrect} / ${items.length}。${path.allCorrect ? '全对，直接做变式。' : '只补你错的那一段。'}`)
+            : h('p', { className: 'sa-muted' }, '3 题都选完才判；判完只标对错，不公布答案。'));
+        footer = h('div', { className: 'sa-les-foot' },
+          h('div', { className: 'sa-les-progress' }, h('span', { style: { width: `${total > 0 ? (1 / total) * 100 : 0}%` } })),
+          h('div', { className: 'sa-les-nav' },
+            h('span', { className: 'sa-les-count' }, `第 1 / ${total} 屏`),
+            h('button', {
+              className: 'sa-btn primary',
+              disabled: !judged && !allAnswered,
+              onClick: () => { if (judged) next(); else setJudged(true); },
+            }, judged ? '继续 ›' : '看结果')));
+      } else if (step !== null && step.type === 'teach') {
+        const branch = branches.find((item) => String(item?.id ?? '') === String(step.branchId)) ?? null;
+        const branchScreens = Array.isArray(branch?.screens) ? branch.screens : [];
+        const round = Math.min(branchScreens.length, Math.max(1, step.round));
+        const screen = branchScreens[round - 1] ?? null;
+        if (screen === null) {
+          body = h('div', { className: 'sa-les-state' }, h('h3', null, '这一支补讲没备上'), h('p', { className: 'sa-muted' }, '直接做变式。'));
+        } else {
+          const key = `${step.branchId}#${round}`;
+          const picked = Number.isInteger(teachAnswers[key]) ? teachAnswers[key] : null;
+          const flatIndex = flatIndexOf(step.branchId, round);
+          const history = Array.isArray(retells[String(flatIndex)]) ? retells[String(flatIndex)] : lessonRetellsOf(screen);
+          const current = Number.isInteger(replaced[String(flatIndex)]) && history[replaced[String(flatIndex)]] !== undefined ? replaced[String(flatIndex)] : null;
+          // ⚠ 只换「这次显示」：screen.body 是课件原文，一个字节都不改
+          const shownBody = current !== null ? String(history[current].body ?? screen.body) : screen.body;
+          const showHistory = retellShow[String(flatIndex)] === true;
+          const visualNodes = lessonVisualNodes(screen.visual, `les-visual-${flatIndex}`);
+          const nextStep = path.steps[index + 1] ?? null;
+          const retellCard = history.length > 0
+            ? h('div', { className: 'sa-les-retell-card' },
+              h('div', { className: 'sa-les-retell-head' },
+                h('button', {
                   type: 'button',
                   className: 'sa-les-retell-btn',
-                  onClick: () => setReplaced((prev) => ({ ...prev, [key]: null })),
-                }, '恢复原文')
-                : null),
-            current !== null
-              ? h('div', { className: 'sa-les-retell-on' }, `正在显示第 ${current + 1} 条说法（原文没改，随时能恢复）`)
+                  'aria-expanded': showHistory === true ? 'true' : 'false',
+                  onClick: () => setRetellShow((prev) => ({ ...prev, [String(flatIndex)]: showHistory !== true })),
+                }, `上次的换个说法（${history.length} 条）${showHistory === true ? ' · 收起' : ''}`),
+                current !== null
+                  ? h('button', {
+                    type: 'button',
+                    className: 'sa-les-retell-btn',
+                    onClick: () => setReplaced((prev) => ({ ...prev, [String(flatIndex)]: null })),
+                  }, '恢复原文')
+                  : null),
+              current !== null
+                ? h('div', { className: 'sa-les-retell-on' }, `正在显示第 ${current + 1} 条说法（原文没改，随时能恢复）`)
+                : null,
+              showHistory === true
+                ? history.map((item, itemIndex) => h('div', { key: itemIndex, className: 'sa-les-retell-item' },
+                  h('div', { className: 'sa-les-retell-meta' },
+                    `第 ${itemIndex + 1} 条${String(item.complaint ?? '') !== '' ? ` · 你说：${item.complaint}` : ''}`),
+                  h('div', null, String(item.body ?? '')),
+                  h('div', { className: 'sa-les-retell-acts' },
+                    itemIndex === current
+                      ? h('button', {
+                        type: 'button',
+                        className: 'sa-les-retell-btn',
+                        onClick: () => setReplaced((prev) => ({ ...prev, [String(flatIndex)]: null })),
+                      }, '恢复原文')
+                      : h('button', {
+                        type: 'button',
+                        className: 'sa-les-retell-btn',
+                        onClick: () => setReplaced((prev) => ({ ...prev, [String(flatIndex)]: itemIndex })),
+                      }, '用这条替换正文'))))
+                : null)
+            : null;
+          body = h('div', { className: 'sa-les-screen sa-les-teach', 'data-sa-les-step': 'teach' },
+            h('div', { className: 'sa-les-kicker' }, `补讲 · ${String(branch?.title ?? '')} · 第 ${round} 屏 · 第 ${index + 1} / ${total} 屏`),
+            h('h3', { className: 'sa-les-title' }, screen.title),
+            retellCard,
+            h('div', { className: 'sa-les-text' }, ...analysisBlockNodes(shownBody, `les-body-${flatIndex}`)),
+            visualNodes.length > 0
+              ? h('div', { className: 'sa-les-visual' },
+                h('span', { className: 'sa-les-visual-label' }, lessonVisualLabel(screen.visual?.kind)),
+                ...visualNodes)
               : null,
-            showHistory === true
-              ? history.map((item, itemIndex) => h('div', { key: itemIndex, className: 'sa-les-retell-item' },
-                h('div', { className: 'sa-les-retell-meta' },
-                  `第 ${itemIndex + 1} 条${String(item.complaint ?? '') !== '' ? ` · 你说：${item.complaint}` : ''}`),
-                h('div', null, String(item.body ?? '')),
-                h('div', { className: 'sa-les-retell-acts' },
-                  itemIndex === current
-                    ? h('button', {
+            questionBlock(screen.check, screen.check?.options, picked, (optionIndex) => {
+              setTeachAnswers((prev) => ({ ...prev, [key]: optionIndex }));
+            }),
+            picked !== null ? feedbackBlock(screen.check, picked) : null,
+            // 「没讲清，换个说法」：补讲屏底部一个不起眼的文字按钮，点开才出现输入框
+            h('div', { className: 'sa-les-retell' },
+              retellOpen
+                ? h('div', { className: 'sa-les-retell-form' },
+                  h('textarea', {
+                    className: 'sa-les-retell-input',
+                    value: retellText,
+                    maxLength: 120,
+                    placeholder: '哪儿没讲清？比如「为什么电子一定是从毛皮跑到橡胶棒」',
+                    'aria-label': '哪里没讲清',
+                    onChange: (event) => setRetellText(String(event?.target?.value ?? '')),
+                  }),
+                  h('div', { className: 'sa-les-retell-row' },
+                    h('button', {
                       type: 'button',
-                      className: 'sa-les-retell-btn',
-                      onClick: () => setReplaced((prev) => ({ ...prev, [key]: null })),
-                    }, '恢复原文')
-                    : h('button', {
+                      className: 'sa-btn',
+                      disabled: retellBusy,
+                      onClick: () => submitRetell(flatIndex),
+                    }, retellBusy ? '正在重讲…' : '换个说法'),
+                    h('button', {
                       type: 'button',
-                      className: 'sa-les-retell-btn',
-                      onClick: () => setReplaced((prev) => ({ ...prev, [key]: itemIndex })),
-                    }, '用这条替换正文'))))
-              : null)
-          : null;
-
-        const checkBlock = isRevealed
-          ? h('div', { className: 'sa-les-check' },
-            h('div', { className: 'sa-les-q' }, screen.check.question),
-            ...options.map((option, optionIndex) => h('button', {
-              key: optionIndex,
-              type: 'button',
-              className: `sa-btn sa-les-opt${answered && optionIndex === screen.check.answer ? ' is-correct' : ''}${answered && optionIndex === choice && optionIndex !== screen.check.answer ? ' is-wrong' : ''}`,
-              disabled: answered,
-              onClick: () => choose(optionIndex),
-            }, `${lessonLetter(optionIndex)}. ${option}`)),
-            answered
-              ? h('div', { className: `sa-les-feedback ${correct ? 'is-correct' : 'is-wrong'}`, role: 'status' },
-                h('strong', null, correct ? '答对了' : `正确答案是 ${lessonLetter(screen.check.answer)}`),
-                h('div', null, screen.check.explain))
-              : null)
-          : null;
-
-        // 「没讲清，换个说法」：每屏底部一个不起眼的文字按钮，点开才出现输入框
-        const retellControl = isRevealed
-          ? h('div', { className: 'sa-les-retell' },
-            retellOpen
-              ? h('div', { className: 'sa-les-retell-form' },
-                h('textarea', {
-                  className: 'sa-les-retell-input',
-                  value: retellText,
-                  maxLength: 120,
-                  placeholder: '哪儿没讲清？比如「为什么电子一定是从毛皮跑到橡胶棒」',
-                  'aria-label': '哪里没讲清',
-                  onChange: (event) => setRetellText(String(event?.target?.value ?? '')),
-                }),
-                h('div', { className: 'sa-les-retell-row' },
-                  h('button', {
-                    type: 'button',
-                    className: 'sa-btn',
-                    disabled: retellBusy,
-                    onClick: submitRetell,
-                  }, retellBusy ? '正在重讲…' : '换个说法'),
-                  h('button', {
-                    type: 'button',
-                    className: 'sa-btn',
-                    disabled: retellBusy,
-                    onClick: () => { setRetellOpen(false); setRetellError(''); },
-                  }, '算了'),
-                  h('span', { className: 'sa-les-retell-meta' }, '同一屏 30 秒内最多 3 次')))
-              : h('button', {
-                type: 'button',
-                className: 'sa-les-retell-btn',
-                'data-sa-les-retell': true,
-                onClick: () => { setRetellOpen(true); setRetellError(''); },
-              }, '没讲清，换个说法'),
-            retellError !== '' ? h('div', { className: 'sa-les-retell-warn' }, retellError) : null)
-          : null;
-
-        body = h('div', { className: 'sa-les-screen', 'data-sa-les-revealed': isRevealed ? 'true' : 'false' },
-          h('div', { className: 'sa-les-kicker' }, `第 ${index + 1} / ${total} 屏`),
-          h('h3', { className: 'sa-les-title' }, screen.title),
-          goals.length > 0
-            ? h('div', { className: 'sa-les-goals' }, ...goals.map((goal, goalIndex) => h('span', { key: goalIndex, className: 'sa-les-goal' }, goal)))
-            : null,
-          lastRunValid
-            ? h('div', { className: 'sa-les-lastrun' },
-              `上次：${lastRun.checks.correct}/${lastRun.checks.total} 题答对${lastRunWhen !== '' ? ` · ${lastRunWhen}` : ''}`)
-            : null,
-          retellCard,
-          askBlock,
-          pickLine,
-          isRevealed
-            ? h('div', { className: 'sa-les-text' }, ...analysisBlockNodes(shownBody, `les-body-${index}`))
-            : null,
-          isRevealed && visualNodes.length > 0
-            ? h('div', { className: 'sa-les-visual' },
-              h('span', { className: 'sa-les-visual-label' }, lessonVisualLabel(screen.visual?.kind)),
-              ...visualNodes)
-            : null,
-          checkBlock,
-          retellControl);
-
-        const percent = total > 0 ? ((index + 1) / total) * 100 : 0;
-        footer = h('div', { className: 'sa-les-foot' },
-          h('div', { className: 'sa-les-progress' }, h('span', { style: { width: `${percent}%` } })),
-          h('div', { className: 'sa-les-nav' },
-            h('button', { className: 'sa-btn', disabled: index === 0, onClick: () => go('prev') }, '‹ 上一屏'),
-            h('span', { className: 'sa-les-count' }, `第 ${index + 1} / ${total} 屏`),
-            index < total - 1
-              ? h('button', { className: 'sa-btn', onClick: () => go('next') }, '下一屏 ›')
-              : h('button', {
+                      className: 'sa-btn',
+                      disabled: retellBusy,
+                      onClick: () => { setRetellOpen(false); setRetellError(''); },
+                    }, '算了'),
+                    h('span', { className: 'sa-les-retell-meta' }, '同一屏 30 秒内最多 3 次')))
+                : h('button', {
+                  type: 'button',
+                  className: 'sa-les-retell-btn',
+                  'data-sa-les-retell': true,
+                  onClick: () => { setRetellOpen(true); setRetellError(''); },
+                }, '没讲清，换个说法'),
+              retellError !== '' ? h('div', { className: 'sa-les-retell-warn' }, retellError) : null));
+          footer = h('div', { className: 'sa-les-foot' },
+            h('div', { className: 'sa-les-progress' }, h('span', { style: { width: `${total > 0 ? ((index + 1) / total) * 100 : 0}%` } })),
+            h('div', { className: 'sa-les-nav' },
+              h('span', { className: 'sa-les-count' }, `第 ${index + 1} / ${total} 屏`),
+              h('button', {
                 className: 'sa-btn primary',
-                disabled: phase === 'saving',
-                onClick: finish,
-              }, phase === 'saving' ? '正在记成绩…' : '上完这节课')));
+                disabled: picked === null,
+                onClick: next,
+              }, nextStep !== null && nextStep.type === 'teach' ? '换一种讲法 ›' : '去做变式 ›')));
+        }
+      } else if (step !== null && step.type === 'variant') {
+        const allAnswered = variants.length > 0 && variants.every((item, variantIndex) => Number.isInteger(variantAnswers[`v${variantIndex + 1}`]));
+        body = h('div', { className: 'sa-les-screen', 'data-sa-les-step': 'variant' },
+          h('div', { className: 'sa-les-kicker' }, `变式 · ${variants.length} 题 · 第 ${index + 1} / ${total} 屏`),
+          h('h3', { className: 'sa-les-title' }, '换个情境再算一遍'),
+          h('div', { className: 'sa-muted' }, '这两道是变式题：换数字、换情境，不许翻上面的补讲。'),
+          ...variants.map((item, variantIndex) => {
+            const key = `v${variantIndex + 1}`;
+            const picked = Number.isInteger(variantAnswers[key]) ? variantAnswers[key] : null;
+            return h('div', { key, className: 'sa-les-check', 'data-sa-les-variant': true },
+              h('div', { className: 'sa-les-q' }, `变式 ${variantIndex + 1}｜${String(item?.question ?? '')}`),
+              ...(Array.isArray(item?.options) ? item.options : []).map((option, optionIndex) => h('button', {
+                key: optionIndex,
+                type: 'button',
+                className: `sa-btn sa-les-opt${optionIndex === picked ? ' primary' : ''}`,
+                disabled: false,
+                onClick: () => setVariantAnswers((prev) => ({ ...prev, [key]: optionIndex })),
+              }, `${lessonLetter(optionIndex)}. ${option}`)));
+          }),
+          h('p', { className: 'sa-muted' }, '两道都选完再交卷 —— 交卷后才给解析。'));
+        footer = h('div', { className: 'sa-les-foot' },
+          h('div', { className: 'sa-les-progress' }, h('span', { style: { width: `${total > 0 ? ((index + 1) / total) * 100 : 0}%` } })),
+          h('div', { className: 'sa-les-nav' },
+            h('span', { className: 'sa-les-count' }, `第 ${index + 1} / ${total} 屏`),
+            h('button', {
+              className: 'sa-btn primary',
+              disabled: !allAnswered || phase === 'saving',
+              onClick: finish,
+            }, phase === 'saving' ? '正在记成绩…' : '交卷')));
       }
+
       // 2026-12-03 A 卡：这里就是原来那张「全屏卡片」的替代品 —— 不再有 mask / dialog / aria-modal，
       // 只是一个铺满面板内容区的视图（.sa-les-pane）。退出上课走分段条或 Esc，所以不再放右上角 ×。
       const planLine = lessonPlanSummary(lesson);
@@ -11998,7 +12223,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         h('div', null,
           h('h3', null, lesson?.title ?? nodeName),
           h('div', { className: 'sa-muted' }, [node?.chapter, node?.section].filter((item) => item !== undefined && item !== null && String(item) !== '').join(' · ') || '按知识点上的短课')),
-          // v3：这一节几屏、为什么是这几屏（来自模型的备课方案），一行说明
+          // v4：这一节考什么、补几支、变几题（来自诊断方案），一行说明
           planLine !== ''
             ? h('div', { className: 'sa-muted', 'data-sa-les-plan': true, style: { fontSize: 13, marginTop: 4 } }, planLine)
             : null,
@@ -18010,12 +18235,15 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           panel: FocusChatPanel,
         },
         probeRightTab: ProbeRightTab,
-        // 上课（2026-12-02；2026-12-03 v2 加真图与先问后讲）：纯函数/渲染器交给测试，细节不必靠截图
+        // 上课（2026-12-02；2026-12-05 v4 诊断式）：纯函数/渲染器交给测试，细节不必靠截图
         lesson: {
           step: lessonStep,
           score: lessonScore,
+          scoreOf: lessonScoreOf,
           letter: lessonLetter,
           planSummary: lessonPlanSummary,
+          path: resolveLessonPath,
+          pathSummary: lessonPathSummary,
           table: lessonTableNodes,
           visual: lessonVisualNodes,
           visualLabel: lessonVisualLabel,

@@ -3346,12 +3346,18 @@ test('护眼模式（2026-11-17 C1feat）：开关在学习模式竖条内、ari
  toggle.props.onClick();f=render();
  assert.equal(toggleOf().props['aria-pressed'],'false','再次点击回到关闭');
  assert.notEqual(f.find(n=>n.props?.className==='sa-reader-pane').props['data-eye-care'],'true','关护眼后 data-eye-care 不是 true');
- // CSS：护眼覆盖选择器存在，含 --sa-eye-bg / --sa-eye-fg，且有暗色分支（暖深底）
+ // CSS：护眼覆盖选择器存在，含 --sa-eye-bg / --sa-eye-fg，且有暗色分支（深色底）
+ // 2026-12-05 第 4 轮：用户判定旧米黄/暖深那套「像屎一样，也不护眼也不好看」，整体换成「暖墨」。
+ // 四条断言的**结构**（选择器 + 逐字取值 + 浅深成对）保持不变，只换色值与文案。
  const css=fs.readFileSync(CLIENT_FILE,'utf8');
- assert.ok(/\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-bg:#f5ebd0/.test(css),'浅色护眼要用米黄底 #f5ebd0');
- assert.ok(/\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-fg:#2b2b26/.test(css),'浅色护眼要用暖黑字 #2b2b26');
- assert.ok(/body\[data-ds-dark-theme\] \.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-bg:#2e2a20/.test(css),'暗色护眼要用暖深底 #2e2a20，不能铺亮米黄');
- assert.ok(/body\[data-ds-dark-theme\] \.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-fg:#e8e2cf/.test(css),'暗色护眼要用暖米字 #e8e2cf');
+ assert.ok(/\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-bg:#f1ece3/.test(css),'浅色护眼要用暖宣纸底 #f1ece3');
+ assert.ok(/\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-fg:#2b2824/.test(css),'浅色护眼要用暖墨字 #2b2824');
+ assert.ok(/body\[data-ds-dark-theme\] \.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-bg:#262320/.test(css),'暗色护眼要用暖墨底 #262320，不能铺亮纸');
+ assert.ok(/body\[data-ds-dark-theme\] \.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*--sa-eye-fg:#cfc8ba/.test(css),'暗色护眼要用暖宣纸字 #cfc8ba');
+ // 第 4 轮新增（收紧而非放宽）：右栏 .sa-root:has 那处重复的四个色值必须与阅读面逐字一致，
+ // 否则护眼开着时中间讲义与右栏上课 pane 会裂成两种纸色 —— 正是第 1 轮修掉的那条硬竖缝。
+ assert.ok(/\.sa-root:has\(\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\)\{--sa-eye-bg:#f1ece3;--sa-eye-fg:#2b2824\}/.test(css),'右栏浅色护眼要与阅读面同色（#f1ece3 / #2b2824）');
+ assert.ok(/body\[data-ds-dark-theme\] \.sa-root:has\(\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\)\{--sa-eye-bg:#262320;--sa-eye-fg:#cfc8ba\}/.test(css),'右栏暗色护眼要与阅读面同色（#262320 / #cfc8ba）');
  // 返修（「中间颜色基本没变」）：护眼时阅读面要 background-image:none（去掉 alias 层叠色白底），
  // 且正文卡 .sa-card / .sa-node-detail 要透明（去掉自带 background:var(--dsw-alias-bg-layer-1) 的白底遮盖）。
  assert.ok(/\.sa-reader-pane\[data-study-mode="true"\]\[data-eye-care="true"\]\{[^}]*background-image:none/.test(css),'护眼要让阅读面去掉白底 background-image');
@@ -4753,25 +4759,30 @@ test('上课：首帧是「正在备课」而不是白屏，且不借 iframe / �
   assert.ok(source.includes("'data-sa-pane-tab': 'lesson'"), '右栏分段条要有「上课」这一段');
 });
 
-test('上课：头部一行摘要「本节 N 屏 · 方案理由」，超过 40 字截断，无方案就不出', () => {
+test('上课：头部一行摘要「诊断 N 题 · 补讲 N 支 · 变式 N 题 · 方案理由」，超过 30 字截断', () => {
   const lib = loadClient().half.DESCRIPTORS.internals;
   const summary = lib.lesson.planSummary({
-    screens: [{}, {}, {}, {}, {}, {}],
-    plan: { screens: 6, rationale: '材料只有定义与守恒，两屏讲透、一屏算例，6 屏够' },
+    diagnose: { items: [{}, {}, {}] },
+    branches: [{}, {}, {}],
+    variants: { items: [{}, {}] },
+    plan: { rationale: '定义与用法最容易混，条件只在边界处考' },
   });
-  assert.equal(summary, '本节 6 屏 · 材料只有定义与守恒，两屏讲透、一屏算例，6 屏够');
+  assert.equal(summary, '诊断 3 题 · 补讲 3 支 · 变式 2 题 · 定义与用法最容易混，条件只在边界处考');
 
   const long = lib.lesson.planSummary({
-    screens: [{}, {}, {}],
+    diagnose: { items: [{}, {}, {}] },
+    branches: [{}, {}, {}],
+    variants: { items: [{}, {}] },
     plan: { rationale: '甲'.repeat(60) },
   });
-  assert.ok(long.endsWith('…'), '超过 40 字要截断加 …');
-  assert.equal(Array.from(long).filter((ch) => ch === '甲').length, 40);
-  assert.match(long, /^本节 3 屏 · /);
+  assert.ok(long.endsWith('…'), '超过 30 字要截断加 …');
+  assert.equal(Array.from(long).filter((ch) => ch === '甲').length, 30);
+  assert.match(long, /^诊断 3 题 · 补讲 3 支 · 变式 2 题 · /);
 
-  assert.equal(lib.lesson.planSummary({ screens: [{}, {}] }), '', '没方案（老课）就整行不出');
+  assert.equal(lib.lesson.planSummary({ diagnose: { items: [{}, {}, {}] }, branches: [{}, {}, {}], variants: { items: [{}, {}] } }),
+    '诊断 3 题 · 补讲 3 支 · 变式 2 题', '没方案（老课）就只出前三段');
   assert.equal(lib.lesson.planSummary(null), '');
-  assert.equal(lib.lesson.planSummary({ screens: [], plan: { rationale: 'x' } }), '', '没屏也不出');
+  assert.equal(lib.lesson.planSummary({}), '', '空课不出摘要');
 
   const source = fs.readFileSync(CLIENT_FILE, 'utf8');
   assert.ok(source.includes("'data-sa-les-plan': true"), '头部要真的把这一行渲染出来');
@@ -4863,15 +4874,23 @@ test('上课：retellsOf 只收有 body 的记录，缺字段不抛', () => {
   assert.deepEqual(Array.from(lib.lesson.retellsOf(null)), []);
 });
 
-test('上课：源码层面守住两条口径 —— 没 reveal 不给正文；换个说法只走 /lesson/retell', () => {
+test('上课：源码层面守住 v4 三条口径 —— 诊断屏不逐题剧透、没有 ask、换个说法只走 /lesson/retell', () => {
   const source = fs.readFileSync(CLIENT_FILE, 'utf8');
   const overlayBlock = source.slice(source.indexOf('function LessonOverlay'), source.indexOf('function KnowledgeTab'));
   assert.ok(overlayBlock.length > 0);
-  assert.match(overlayBlock, /\? h\('div', \{ className: 'sa-les-text' \}/, '先问后讲：没点选项前不渲染正文');
+  // 诊断屏：3 题都选完点「看结果」才一起判（判前选项锁不上，判后锁住）
+  assert.match(overlayBlock, /setJudged\(true\)/, '「看结果」要一次性判');
+  assert.match(overlayBlock, /disabled: judged/, '判完那 3 题就锁住，不许改答案');
+  assert.equal(overlayBlock.includes('data-sa-les-ask'), false, 'ask（先问后讲）这一层已删，不许再渲染');
   assert.match(overlayBlock, /'\/lesson\/retell'/, '换个说法必须打真正的接口（结果要落盘）');
   assert.match(overlayBlock, /history\[current\]\.body/, '替换只改当次显示');
   assert.equal(overlayBlock.includes('screen.body ='), false, '绝不许就地覆盖课件原文');
   assert.equal(overlayBlock.includes('innerHTML'), false, '课件区不许用 innerHTML');
+  // 屏数上限靠纯函数兜底，不靠按钮自觉
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  assert.equal(typeof lib.lesson.path, 'function', 'resolveLessonPath 必须交给测试');
+  assert.equal(typeof lib.lesson.pathSummary, 'function');
+  assert.equal(typeof lib.lesson.scoreOf, 'function');
 });
 
 test('上课：选点列表按「最近学过」倒序，有关键词按名字/章节筛，空数据不抛', () => {

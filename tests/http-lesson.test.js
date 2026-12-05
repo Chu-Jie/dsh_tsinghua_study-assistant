@@ -30,34 +30,16 @@ function makeClock(startIso = '2026-12-02T13:00:00.000Z') {
   };
 }
 
-/** 12 屏各不相同的开头（2026-12-04 卡：同一 opener 最多 3 屏）。 */
-const BODY_LEADS = [
-  '先看一个具体例子',
-  '再回到定义本身',
-  '把上一屏的结论收一收',
-  '现在把符号换成数字',
-  '换个角度看同一件事',
-  '把容易混的两件事分开',
-  '这一步要算一次总数',
-  '先记住结论再来推',
-  '把结构画出来才看得清',
-  '用一个小表对照着看',
-  '把条件逐条核对一遍',
-  '最后走一遍完整流程',
-];
+/** v4 夹具的三条考法：一支对一道（诊断题 tag 必须各一条）。 */
+const TAGS = ['定义', '条件', '用法'];
 
-const BODY_TAIL = '看一个四个元素的小例子：改数组里的元素，秩却没变；再把这一屏要解决的核心说清楚——'
-  + '秩数的是「前面有几个」，不是「里面装了什么」。正因为只看前驱，所以元素值改了也不动秩；'
-  + '也正因为数的是个数，它永远不可能超过数组长度。把这一条咬住，后面判环、判重都能省一半力气。'
-  + '上课时先别急着记公式，拿一个四个元素的例子手数一遍：第 1 位前面没人记 0，第 2 位前面只有第 1 位记 1，'
-  + '数完再回头看定义，你会发现定义里每个字都在说同一件事——只数前面，不看内容。';
-
-function makeBody(index) {
-  return `${BODY_LEADS[index % BODY_LEADS.length]}。${BODY_TAIL}`;
+/** 一段合格补讲（v4：20~150 字，每屏开头不同）。 */
+function makeBody(tagIndex, round) {
+  return `${TAGS[tagIndex]}这一支第 ${round} 屏：先把错法点出来，再从${round === 1 ? '定义' : '一个反例'}推到正确说法，`
+    + '最后落一句能照着做的判断。只讲这一段，别扩成整章。';
 }
 
-const EXPLAIN = '秩按定义数的是前驱个数，所以改元素值不影响秩；把秩当成元素值会直接误判，按数组长度算也不对，'
-  + '因为长度只说明最多能有几个前驱，不等于这一位真有那么多。';
+const EXPLAIN = '秩按定义数的是前驱个数，所以改元素值不影响秩；把秩当成元素值会直接误判，按数组长度算也不对。';
 
 function makeVisual(index) {
   const slot = index % 5;
@@ -80,10 +62,11 @@ function makeVisual(index) {
   return { kind: 'plot', data: { points: [[1, 0], [2, 1], [3, 1], [4, 2], [5, 3]], xLabel: '下标 i', yLabel: '秩' } };
 }
 
-function makeScreen(index) {
-  const screen = {
-    title: `第 ${index + 1} 屏｜为什么是秩`,
-    body: makeBody(index),
+function makeBranchScreen(tagIndex, round) {
+  const index = tagIndex * 2 + (round - 1);
+  return {
+    title: `${TAGS[tagIndex]}第 ${round} 屏｜讲清这一个错`,
+    body: makeBody(tagIndex, round),
     visual: makeVisual(index),
     check: {
       question: '秩的定义是什么？',
@@ -92,23 +75,42 @@ function makeScreen(index) {
       explain: EXPLAIN,
     },
   };
-  if (index < 5) {
-    screen.ask = {
-      question: '改了元素的值，秩会跟着变吗？',
-      options: ['会，把秩当成值就变', '不会，秩只看前驱个数', '把秩当成长度来数', '因为向量比大小'],
-      hint: '想想秩数的是个数还是内容',
-    };
-  }
-  return screen;
 }
 
-function makeRawLesson(screens = 12) {
+/** 一份合法的 v4 诊断课（3 支 × 2 屏 + 2 道变式）。 */
+function makeRawLesson() {
   return {
     version: 1,
     title: '向量的秩：一节课',
-    goals: ['能说出秩的定义'],
-    screens: Array.from({ length: screens }, (_, index) => makeScreen(index)),
-    summary: { takeaways: ['秩是前驱个数'], nextNodes: [] },
+    diagnose: {
+      intro: '先做 3 题。我只讲你错的那一段。',
+      items: TAGS.map((tag, index) => ({
+        id: `d${index + 1}`,
+        tag,
+        stemSource: 'generated',
+        stemRef: '',
+        question: `${tag}这一题：下面哪个说法是对的？`,
+        options: ['元素的值', '前驱个数', '数组长度', '元素的个数'],
+        answer: index % 4,
+        branch: `b${index + 1}`,
+      })),
+    },
+    branches: TAGS.map((tag, index) => ({
+      id: `b${index + 1}`,
+      forItem: `d${index + 1}`,
+      title: `先说清${tag}这一错`,
+      screens: [1, 2].map((round) => makeBranchScreen(index, round)),
+    })),
+    variants: {
+      items: [1, 2].map((round) => ({
+        question: `变式 ${round}：换一组数据，秩是多少？`,
+        options: ['元素的值', '前驱个数', '数组长度', '元素的个数'],
+        answer: 2,
+        explain: '丙对：换数字不换口径，还是数前驱。',
+        stemSource: 'generated',
+      })),
+    },
+    takeaways: ['秩是前驱个数', '改元素值不改秩'],
   };
 }
 
@@ -167,38 +169,15 @@ function makeNode(patch = {}) {
   };
 }
 
-/**
- * 从模型回包里数一下 screens 有几屏（给默认备课方案用）。
- * 数不出来（半截 JSON / 空课）就回 null，交给调用方兜底。
- */
-function screensOf(output) {
-  try {
-    const text = String(output?.content ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    const parsed = JSON.parse(text.slice(start, end + 1));
-    return Array.isArray(parsed.screens) ? parsed.screens.length : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 一份合法的备课方案：屏数与 outline 一一对应（夹具用，mustDo 轮着来）。 */
-function makeRawPlan(screens = 12) {
-  const mustDoCycle = ['derive', 'numbers', 'contrast', 'derive'];
+/** 一份合法的诊断方案：branchPlan 恰好三条、tag 不重复。 */
+function makeRawPlan() {
   return {
     importance: 'core',
     difficulty: 'normal',
-    screens,
-    outline: Array.from({ length: screens }, (_, index) => ({
-      title: `第 ${index + 1} 屏｜为什么是秩`,
-      goal: `能说出第 ${index + 1} 屏要解决的核心问题`,
-      mustDo: mustDoCycle[index % mustDoCycle.length],
-    })),
+    branchPlan: TAGS.map((tag) => ({ tag, why: `学生最容易把${tag}和相邻概念混起来。` })),
     mustCover: ['秩的定义', '秩只看前驱'],
     canSkip: ['向量叫法'],
-    rationale: `材料只够讲 ${screens} 屏，按它讲透`,
+    rationale: '定义与用法最容易混，条件只在边界处考。',
   };
 }
 
@@ -228,22 +207,19 @@ async function startServer(options = {}) {
     assistantChat: async (input) => {
       calls.push(input);
       const system = String(input?.messages?.[0]?.content ?? '');
-      // 「换个说法」的 prompt 带补课口径（system 里写死「更浅」）；备课是另一条 prompt
+      // 「换个说法」的 prompt 带补课口径（system 里写死「更浅」）；诊断课是另一条 prompt
       if (system.includes('更浅')) {
         return options.retellOutput ?? { content: '{"body":"换个说法：先把数组想成一排人，只看你前面站了几个，别管他们穿什么。"}' };
       }
-      // v3 两段式：先出备课方案，再照方案写讲义
-      if (system.includes('先备课')) {
+      // v4 两段式：先定诊断方案（三个侧面各考什么），再照方案写「3 题 + 3 支 × 2 屏 + 2 变式」
+      if (system.includes('先定诊断方案')) {
         const answer = typeof options.planOutput === 'function'
           ? options.planOutput(input)
           : options.planOutput;
         if (answer !== undefined) return answer;
-        // 默认方案按「讲义夹具实际几屏」定，好让屏数校验过得去
-        const screens = screensOf(options.modelOutput) ?? 12;
-        const clamped = Math.min(Math.max(screens, 5), 16);
-        return { content: `\`\`\`json\n${JSON.stringify(makeRawPlan(clamped))}\n\`\`\`` };
+        return { content: `\`\`\`json\n${JSON.stringify(makeRawPlan())}\n\`\`\`` };
       }
-      return options.modelOutput ?? { content: `\`\`\`json\n${JSON.stringify(makeRawLesson(12))}\n\`\`\`` };
+      return options.modelOutput ?? { content: `\`\`\`json\n${JSON.stringify(makeRawLesson())}\n\`\`\`` };
     },
     ...options.deps,
   });
@@ -319,7 +295,7 @@ test('GET /lesson/get：非法 id → 400；合法但资料分析里没有 → 4
   }
 });
 
-test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（带 plan、12 屏）', async () => {
+test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（带 plan、3 支 × 2 屏 + 3 题诊断）', async () => {
   const server = await startServer();
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
@@ -327,25 +303,28 @@ test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（�
     const result = await response.json();
     assert.equal(result.ok, true);
     assert.equal(result.cached, false);
-    assert.equal(result.lesson.screens.length, 12);
+    assert.equal(result.lesson.branches.length, 3, '补讲必须是 3 支');
+    assert.equal(result.lesson.branches[0].screens.length, 2, '每支 2 屏');
+    assert.equal(result.lesson.diagnose.items.length, 3);
+    assert.equal(result.lesson.variants.items.length, 2);
     assert.equal(result.lesson.nodeId, 'k_demo');
-    assert.equal(result.lesson.schemaVersion, 3);
+    assert.equal(result.lesson.schemaVersion, 4);
     assert.equal(result.planAttempts, 1, '方案一次就过');
-    assert.equal(result.attempts, 2, '方案 1 次 + 讲义 1 次');
-    assert.equal(server.calls.length, 2, '头一次必须真的打两次模型（备课方案 + 讲义）');
-    assert.equal(result.lesson.plan.screens, 12, '方案要随课返回，前端头部要显示');
-    assert.match(result.lesson.plan.rationale, /材料只够讲 12 屏/);
+    assert.equal(result.attempts, 2, '方案 1 次 + 诊断课 1 次');
+    assert.equal(server.calls.length, 2, '头一次必须真的打两次模型（诊断方案 + 诊断课）');
+    assert.equal(result.lesson.plan.branchPlan.length, 3, '方案要随课返回，前端头部要显示');
+    assert.match(result.lesson.plan.rationale, /定义与用法最容易混/);
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
-    assert.equal(file.lesson.screens.length, 12, '缓存里存的是完整课');
-    assert.equal(file.lesson.plan.screens, 12, '缓存里也要带方案');
-    assert.equal(file.schemaVersion, 3);
-    assert.equal(file.lesson.fingerprint, `3|${server.point.generatedAt}|${server.point.explain.length}`);
+    assert.equal(file.lesson.branches.length, 3, '缓存里存的是完整课');
+    assert.equal(file.lesson.plan.branchPlan[0].tag, '定义', '缓存里也要带方案');
+    assert.equal(file.schemaVersion, 4);
+    assert.equal(file.lesson.fingerprint, `4|${server.point.generatedAt}|${server.point.explain.length}`);
 
     const again = await fetch(`${server.baseUrl}/lesson/get?node=k_demo`);
     const cached = await again.json();
     assert.equal(cached.cached, true, '写完之后 get 必须秒开');
-    assert.equal(cached.lesson.screens.length, 12);
+    assert.equal(cached.lesson.branches[1].screens.length, 2);
     assert.equal(cached.lesson.plan.rationale, result.lesson.plan.rationale, '/lesson/get 要带回方案');
   } finally {
     await server.close();
@@ -386,22 +365,24 @@ test('POST /lesson/build：force:true 强制重生成（指纹没变也打模型
 });
 
 test('POST /lesson/build：模型两次都不合格 → 502 lesson-invalid，且一个字节都不写缓存', async () => {
-  const server = await startServer({ modelOutput: { content: '{"title":"空课","screens":[]}' } });
+  const emptyBranches = makeRawLesson();
+  emptyBranches.branches = [];
+  const server = await startServer({ modelOutput: { content: JSON.stringify(emptyBranches) } });
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal(response.status, 502);
     const result = await response.json();
     assert.equal(result.ok, false);
     assert.equal(result.error, 'lesson-invalid');
-    assert.match(result.detail, /screens 是 0 屏/);
-    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次（结构不合格只重试一次）');
+    assert.match(result.detail, /branches 是 0 支/);
+    assert.equal(server.calls.length, 3, '方案 1 次 + 诊断课 2 次（结构不合格只重试一次）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null, '半成品绝不能进缓存');
   } finally {
     await server.close();
   }
 });
 
-test('POST /lesson/build：备课方案不合格 → 502 lesson-invalid，讲义一次都不打', async () => {
+test('POST /lesson/build：诊断方案不合格 → 502 lesson-invalid，诊断课一次都不打', async () => {
   const server = await startServer({
     planOutput: { content: '{"screens":12,"outline":[]}' },
   });
@@ -410,9 +391,9 @@ test('POST /lesson/build：备课方案不合格 → 502 lesson-invalid，讲义
     assert.equal(response.status, 502);
     const result = await response.json();
     assert.equal(result.error, 'lesson-invalid', '对外仍是既有的错误码');
-    assert.match(result.detail, /备课方案没写出来/);
-    assert.match(result.detail, /outline 有 0 条/);
-    assert.equal(server.calls.length, 2, '方案不合格只重试一次，且不进讲义阶段');
+    assert.match(result.detail, /诊断方案没写出来/);
+    assert.match(result.detail, /不是含 branchPlan 的诊断方案 JSON/);
+    assert.equal(server.calls.length, 2, '方案不合格只重试一次，且不进第二阶段');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();
@@ -450,7 +431,7 @@ test('POST /lesson/build：备课上下文（大纲位置 / 章首 / 信号 / �
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal(response.status, 200);
-    const planCall = server.calls.find((item) => String(item.messages[0].content).includes('先备课'));
+    const planCall = server.calls.find((item) => String(item.messages[0].content).includes('先定诊断方案'));
     assert.ok(planCall, '必须真的走方案阶段');
     const material = planCall.messages[1].content;
     assert.match(material, /大纲位置：第 2 章 向量 · 第 2.1 节 向量/);
@@ -497,6 +478,30 @@ test('GET /lesson/get：知识点被重写过（generatedAt 变）→ 旧缓存�
   }
 });
 
+test('GET /lesson/get：旧 schema 缓存 → stale:true **且带回 lesson**（前端据此显示「重做一次」）', async () => {
+  const server = await startServer();
+  try {
+    const file = CACHE_FILE(server.dir);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({
+      version: 1,
+      schemaVersion: 3,
+      lesson: { schemaVersion: 3, nodeId: 'k_demo', title: '旧版 12 屏讲义', screens: [{ title: '第一屏', body: '旧版正文' }] },
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }), 'utf8');
+
+    const response = await fetch(`${server.baseUrl}/lesson/get?node=k_demo`);
+    assert.equal(response.status, 200);
+    const stale = await response.json();
+    assert.equal(stale.cached, false);
+    assert.equal(stale.stale, true);
+    assert.equal(stale.lesson.schemaVersion, 3, '必须把 lesson 带回来，前端才能判出「旧版格式」而不是「没备过课」');
+    assert.equal(stale.lesson.title, '旧版 12 屏讲义');
+  } finally {
+    await server.close();
+  }
+});
+
 test('POST /lesson/progress：一次上完 → 时长 / 行为 / 掌握度 / note / lastRun 五处都落盘', async () => {
   const server = await startServer();
   try {
@@ -506,7 +511,7 @@ test('POST /lesson/progress：一次上完 → 时长 / 行为 / 掌握度 / not
       node: 'k_demo',
       seconds: 600,
       completed: true,
-      checks: { total: 12, correct: 10 },
+      checks: { total: 5, correct: 4 },
       mistakes: ['把秩当成元素的值'],
     });
     assert.equal(response.status, 200);
@@ -544,7 +549,7 @@ test('POST /lesson/progress：一次上完 → 时长 / 行为 / 掌握度 / not
       at: '2026-12-02T13:00:00.000Z',
       seconds: 600,
       completed: true,
-      checks: { total: 12, correct: 10 },
+      checks: { total: 5, correct: 4 },
     });
   } finally {
     await server.close();
@@ -558,7 +563,7 @@ test('POST /lesson/progress：<5 秒的碎片不记（与 learning durations 同
       node: 'k_demo',
       seconds: 3,
       completed: false,
-      checks: { total: 12, correct: 8 },
+      checks: { total: 5, correct: 3 },
     });
     assert.equal(response.status, 200);
     const result = await response.json();
@@ -593,12 +598,12 @@ test('POST /lesson/progress：未知 node → 404，一个字节都不写', asyn
 
 
 
-test('POST /lesson/retell：备过课才能重讲 → 200，写进 screens[1].retells，/lesson/get 带回', async () => {
+test('POST /lesson/retell：备过课才能重讲 → 200，写进摊平第 2 屏（b1 第 2 屏）的 retells，/lesson/get 带回', async () => {
   const server = await startServer();
   try {
     await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     const before = await readJsonFile(CACHE_FILE(server.dir));
-    const beforeScreen2 = JSON.stringify(before.lesson.screens[2]);
+    const beforeScreen2 = JSON.stringify(before.lesson.branches[1].screens[0]);
     const callsBefore = server.calls.length;
 
     const response = await jsonPost(`${server.baseUrl}/lesson/retell`, {
@@ -617,16 +622,16 @@ test('POST /lesson/retell：备过课才能重讲 → 200，写进 screens[1].re
     assert.equal(server.calls.length, callsBefore + 1, '重讲要真的打一次模型');
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
-    const screen = file.lesson.screens[1];
+    const screen = file.lesson.branches[0].screens[1];
     assert.equal(screen.retells.length, 1);
     assert.match(screen.retells[0].body, /换个说法/);
-    assert.equal(JSON.stringify(file.lesson.screens[2]), beforeScreen2, '别的屏一个字节都不许动');
-    assert.equal(screen.body, before.lesson.screens[1].body, '正文绝不能被覆盖');
+    assert.equal(JSON.stringify(file.lesson.branches[1].screens[0]), beforeScreen2, '别的屏一个字节都不许动');
+    assert.equal(screen.body, before.lesson.branches[0].screens[1].body, '正文绝不能被覆盖');
     assert.equal(file.lesson.fingerprint, before.lesson.fingerprint, '指纹不许变');
 
     const got = await (await fetch(`${server.baseUrl}/lesson/get?node=k_demo`)).json();
     assert.equal(got.cached, true);
-    assert.equal(got.lesson.screens[1].retells.length, 1, '/lesson/get 要带回 retells');
+    assert.equal(got.lesson.branches[0].screens[1].retells.length, 1, '/lesson/get 要带回 retells');
   } finally {
     await server.close();
   }
@@ -647,7 +652,7 @@ test('POST /lesson/retell：finish_reason=length → 502 retell-truncated，半�
     assert.equal((await response.json()).error, 'retell-truncated');
 
     const after = await readJsonFile(CACHE_FILE(server.dir));
-    assert.equal(after.lesson.screens[1].retells, undefined, '截断的半句话不许写进缓存');
+    assert.equal(after.lesson.branches[0].screens[1].retells, undefined, '截断的半句话不许写进缓存');
     assert.equal(after.updatedAt, before.updatedAt, '文件不该被碰');
   } finally {
     await server.close();
@@ -724,7 +729,7 @@ test('POST /lesson/retell：同一屏 30 秒内最多 3 次 → 第 4 次 429，
     assert.equal(afterWindow.status, 200, '过 30 秒的窗口就能再来一次');
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
-    assert.equal(file.lesson.screens[0].retells.length, 4, '每屏最多 5 条，这次还没超');
+    assert.equal(file.lesson.branches[0].screens[0].retells.length, 4, '每屏最多 5 条，这次还没超');
   } finally {
     await server.close();
   }
@@ -735,13 +740,13 @@ test('POST /lesson/build：force 重建课件时 retells 清空（内容变了�
   try {
     await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     await jsonPost(`${server.baseUrl}/lesson/retell`, { nodeId: 'k_demo', screenIndex: 0, complaint: '没懂' });
-    assert.equal((await readJsonFile(CACHE_FILE(server.dir))).lesson.screens[0].retells.length, 1);
+    assert.equal((await readJsonFile(CACHE_FILE(server.dir))).lesson.branches[0].screens[0].retells.length, 1);
 
     const rebuilt = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo', force: true });
     assert.equal((await rebuilt.json()).ok, true);
 
     const file = await readJsonFile(CACHE_FILE(server.dir));
-    assert.equal(file.lesson.screens[0].retells, undefined, '重建后不许再带旧说法');
+    assert.equal(file.lesson.branches[0].screens[0].retells, undefined, '重建后不许再带旧说法');
   } finally {
     await server.close();
   }
@@ -753,9 +758,9 @@ test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不�
     deps: {
       assistantChat: async (input) => {
         calls += 1;
-        const isPlan = String(input?.messages?.[0]?.content ?? '').includes('先备课');
-        if (isPlan) return { ok: true, content: JSON.stringify(makeRawPlan(12)) };
-        return { ok: true, content: '{"screens":[{"title":"半截', finishReason: 'length' };
+        const isPlan = String(input?.messages?.[0]?.content ?? '').includes('先定诊断方案');
+        if (isPlan) return { ok: true, content: JSON.stringify(makeRawPlan()) };
+        return { ok: true, content: '{"branches":[{"title":"半截', finishReason: 'length' };
       },
     },
   });
@@ -771,67 +776,70 @@ test('POST /lesson/build：finish_reason=length → 502 lesson-truncated，不�
   }
 });
 
-test('POST /lesson/build：输出每屏同一开头 → 502，detail 指出过渡句套模板', async () => {
-  const templated = makeRawLesson(12);
-  templated.screens.forEach((screen) => {
-    screen.body = `很多人会说这一节只要记住公式；其实要先看关系。${BODY_TAIL}`;
-  });
-  const server = await startServer({ modelOutput: { content: JSON.stringify(templated) } });
+test('POST /lesson/build：补讲 body 超过 150 字 → 502，detail 指出硬上限（不是 warn）', async () => {
+  const fat = makeRawLesson();
+  fat.branches[1].screens[0].body = '甲'.repeat(151);
+  const server = await startServer({ modelOutput: { content: JSON.stringify(fat) } });
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal(response.status, 502);
     const result = await response.json();
     assert.equal(result.error, 'lesson-invalid');
-    assert.match(result.detail, /同一个开头/);
-    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次（模板句不合格要重试一次）');
+    assert.match(result.detail, /第 2 支的第 1 屏 body 有 151 字/);
+    assert.match(result.detail, /上限 150 字/);
+    assert.equal(server.calls.length, 3, '方案 1 次 + 诊断课 2 次（body 超限要重试一次）');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();
   }
 });
 
-test('POST /lesson/build：2 条公式却没有 chart/plot → 502，detail 指出缺曲线', async () => {
-  const noCurve = makeRawLesson(12);
-  noCurve.screens.forEach((screen, index) => {
-    screen.visual = {
-      kind: 'diagram',
-      data: {
-        nodes: [{ id: 'n1', label: `甲${index}` }, { id: 'n2', label: '乙' }],
-        edges: [{ from: 'n1', to: 'n2' }],
-      },
-    };
-  });
-  const server = await startServer({
-    point: makePoint({ formulas: [{ tex: 'q = ne', plain: '电荷量等于电子数乘以元电荷' }, { tex: 'F = kq_1q_2/r^2' }] }),
-    modelOutput: { content: JSON.stringify(noCurve) },
-  });
+test('POST /lesson/build：两支对着同一道诊断题 → 502，detail 指出 forItem 重复', async () => {
+  const duplicated = makeRawLesson();
+  duplicated.branches[1].forItem = 'd1';
+  const server = await startServer({ modelOutput: { content: JSON.stringify(duplicated) } });
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal(response.status, 502);
     const result = await response.json();
     assert.equal(result.error, 'lesson-invalid');
-    assert.match(result.detail, /2 条公式/);
-    assert.match(result.detail, /chart\/plot/);
-    assert.equal(server.calls.length, 3, '方案 1 次 + 讲义 2 次');
+    assert.match(result.detail, /两支都对着诊断题「d1」/);
+    assert.equal(server.calls.length, 3, '方案 1 次 + 诊断课 2 次');
     assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
   } finally {
     await server.close();
   }
 });
 
-test('POST /lesson/build：2 条公式 + 一屏 chart → 200（强制项不是一刀切）', async () => {
-  const withChart = makeRawLesson(12);
-  const server = await startServer({
-    point: makePoint({ formulas: [{ tex: 'q = ne' }, { tex: 'F = kq_1q_2/r^2' }] }),
-    modelOutput: { content: JSON.stringify(withChart) },
-  });
+test('POST /lesson/build：诊断题只有 2 道 → 502，detail 指出必须恰好 3 道', async () => {
+  const two = makeRawLesson();
+  two.diagnose.items = two.diagnose.items.slice(0, 2);
+  const server = await startServer({ modelOutput: { content: JSON.stringify(two) } });
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 502);
+    const result = await response.json();
+    assert.equal(result.error, 'lesson-invalid');
+    assert.match(result.detail, /diagnose\.items 是 2 条/);
+    assert.match(result.detail, /恰好 3 条/);
+    assert.equal(server.calls.length, 3, '方案 1 次 + 诊断课 2 次');
+    assert.equal(await readJsonFile(CACHE_FILE(server.dir)), null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：body 恰好 150 字 → 200（上限是 150，不是 149）', async () => {
+  const edge = makeRawLesson();
+  edge.branches[2].screens[1].body = '乙'.repeat(150);
+  const server = await startServer({ modelOutput: { content: JSON.stringify(edge) } });
   try {
     const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
     assert.equal(response.status, 200);
     const result = await response.json();
     assert.equal(result.ok, true);
-    const kinds = result.lesson.screens.map((screen) => screen.visual.kind);
-    assert.ok(kinds.includes('chart') && kinds.includes('plot'), '夹具本身就该有 chart/plot');
+    assert.equal(result.lesson.branches[2].screens[1].body.length, 150);
+    assert.equal(result.lesson.variants.items.length, 2);
   } finally {
     await server.close();
   }
