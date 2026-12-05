@@ -3576,6 +3576,64 @@ body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card h4,
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card strong{color:var(--sa-eye-fg)}
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-muted{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+/* 上课视图跟纸色（2026-12-05 第 1 轮 · 唯一主题）。右栏 .sa-focus-chat 是 .sa-learning-layout 的兄弟（:14089 / :14235），
+   不是 .sa-reader-pane 的后代 —— 上面 :3563 / :3564 挂在阅读面上的 --sa-eye-bg / --sa-eye-fg 继承不到右栏，
+   于是护眼开着时中间讲义是米黄、右栏上课 pane 是纯白，中缝一条硬竖缝（见改前截图）。
+   这里在 .sa-root 上把同一套护眼色再给一次（浅/深成对），供右栏读。
+   :3563 / :3564 的选择器与取值被 tests/client.test.js:3351-3354 逐字锁死、不能改成从根上读，故此处重复这四个色值。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#f5ebd0;--sa-eye-fg:#2b2b26}
+body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]){--sa-eye-bg:#2e2a20;--sa-eye-fg:#e8e2cf}
+/* 问题 1：上课 pane 的底色与正文色跟纸走（原来是宿主 bg-layer-1 / label-primary）。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-pane{background:var(--sa-eye-bg);color:var(--sa-eye-fg)}
+/* 问题 2：上课 pane 的次要文字跟暖黑走（原来写死 label-secondary 冷灰；:3578 的暖色化只覆盖阅读面子树）。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-pane .sa-muted,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-kicker,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-goal,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask-hint,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask-pick,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-count,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-visual-label,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-meta{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+/* 问题 3：上课 pane 的卡片底色从宿主 bg-layer-2 冷白灰改成透明（与 :3568 / :3569 阅读面正文卡同款），让纸底透出来。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-visual,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-card,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-check,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-node{background:transparent;box-shadow:none;color:var(--sa-eye-fg)}
+/* 同主题收尾：描边统一走暖调（与 :3569 同款 18% 混色），左边条保留 brand-primary 作视觉锚点。
+   故意不动 .sa-les-opt / .sa-les-feedback：它们的 .is-correct / .is-wrong 状态色（:3771 / :3772 / :3775 / :3776）必须赢。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-visual,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-card,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-check,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-node,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-goal,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-head,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-foot{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-visual,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask{border-left-color:var(--dsw-alias-brand-primary)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-progress{background:color-mix(in srgb,var(--sa-eye-fg) 14%,transparent)}
+/* 第 2 轮 · 上课视图（用户 2026-12-05：「不止是做统一，还要做好看」）
+   ① 右栏容器与它的三条「带」（标题条 / 分段条 / 聊天输入条）原本吃宿主的 bg-layer-1 / bg-layer-2，
+      护眼下就是截图里那条白带。整栏改成同一张纸 —— 聊天页签一起收（用户选定）。
+      消息气泡、选点列表项、胶囊浮层故意不动：它们是内容卡片 / 浮层，和中间讲义的卡片一个性质。 */
+/* （.sa-focus-chat 那条护眼覆盖挪到它的基线规则之后了：tests/focus-three-column-probe.test.js:175
+    与 tests/focus-three-column-chat.test.js:436 都用 indexOf 取「文件里第一条 .sa-focus-chat 规则」，
+    覆盖写在基线前面会把它们带红。） */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-head,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-seg,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-compose{background-color:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-title{color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-fh-chip{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-fh-chip:hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-seg-item{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-seg-item[aria-selected="true"]{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-seg-item:hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
+/* ② 右栏里的按钮（选项 A/B/C/D、上一屏 / 下一屏 / 上完这节课、换一节、聊天发送）原本是 bg-layer-2 的白板。
+      底色统一收进纸里；描边与文字走暖调，但让位给对错状态色（.is-correct / .is-wrong）与 .primary 的品牌描边。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn{background:transparent}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn:not(.is-correct):not(.is-wrong):not(.primary){border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn:hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
 /* 兼容旧标记 data-focus-reader（既有测试断言这些选择器；降级/回退时也用）。与 data-study-mode 同款纸底。 */
 .sa-reader-pane[data-focus-reader="true"]{position:fixed;inset:0;z-index:2147483000;display:block;height:100%;overflow:auto;overscroll-behavior:contain;--sa-focus-paper:var(--dsw-static-neutral-bluish-00, #fff);--sa-focus-paper-base:#fff;background-color:var(--sa-focus-paper);background-image:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1));padding:18px 18px 18px 212px;box-sizing:border-box;border-radius:var(--dsw-radius-sm)}
 .sa-root:has(.sa-reader-pane[data-focus-reader="true"]){z-index:2147483000}
@@ -3693,6 +3751,70 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-read-size{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .sa-read-size .sa-btn{min-height:26px;padding:2px 8px;font-size:13px}
 .sa-zoom-value{min-width:50px;text-align:center;font-size:14px;font-variant-numeric:tabular-nums}
+/* ── 第 3 轮（2026-12-05，用户授权三栏一起做 + 折叠低频控件）：专注模式左栏分组与主次 ──
+   硬约束：竖条的 className / 200px / position:fixed 一个字不动（tests/client.test.js:3296、:3311-3314，
+   tests/focus-three-column-probe.test.js:197-198）；三插槽 className 与 data-slot 不动（:3297、:3360、:4388）；
+   基线规则里的 1px dashed 保留不动（:3309 逐字断言），只在竖条作用域内覆盖成实线；
+   折叠一律 data-rail-more + display:none，不用条件渲染（:3330 靠虚拟树找护眼开关）。 */
+
+/* 1) 三个功能位从「虚线占位框」变成「分组卡」：实线、留白、圆角加大 */
+.sa-focus-header .sa-study-slots{gap:12px}
+.sa-focus-header .sa-study-slot{
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
+  min-height:0;min-width:0;padding:10px;
+  border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);
+  font-size:12px;color:var(--dsw-alias-label-secondary);background:transparent}
+/* 高光索引是信息不是控件：去掉边框，只留一行次要文字 */
+.sa-focus-header .sa-study-marks{padding:0 2px;border-color:transparent}
+.sa-focus-header .sa-study-slot-hint{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+
+/* 2) 主操作加重：计时开始/暂停、上一篇、下一篇 —— 全竖条唯一一组反色实心按钮 */
+.sa-focus-header .sa-clock-btn,
+.sa-focus-header .sa-pager-btn{
+  min-height:32px;padding:4px 10px;font-size:14px;font-weight:600;
+  background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-1);
+  border-color:var(--dsw-alias-label-primary)}
+.sa-focus-header .sa-clock-btn:hover,
+.sa-focus-header .sa-pager-btn:hover{background:var(--dsw-alias-label-secondary);border-color:var(--dsw-alias-label-secondary)}
+/* 「归零」是计时行里第二颗按钮（与「开始」同类名），降回次级 */
+.sa-focus-header .sa-clock-btn + .sa-clock-btn{
+  min-height:26px;padding:2px 8px;font-size:12px;font-weight:400;
+  background:transparent;color:var(--dsw-alias-label-secondary);border-color:var(--dsw-alias-border-l1)}
+/* 计时数字是这一栏的锚点，抬到 24px */
+.sa-focus-header .sa-clock-time{font-size:24px;font-weight:700;letter-spacing:0}
+/* 翻页行在 200px 竖条里放不下「上一篇 + 计数 + 下一篇」三件（加大后的按钮会溢出、被讲义区盖住）：
+   计数独占一行居中，两颗按钮平分整行宽；再窄就各自换行、撑满一行 */
+.sa-focus-header .sa-pager-row{flex-wrap:wrap;row-gap:6px}
+.sa-focus-header .sa-pager-count{order:-1;flex:1 0 100%;text-align:center}
+.sa-focus-header .sa-pager-btn{flex:1 1 auto}
+
+/* 3) 次级减弱：模式切换、收起左栏、折叠开关都退成描边按钮 */
+.sa-focus-header .sa-clock-tab:not(.primary),
+.sa-focus-header .sa-clock-preset:not(.primary),
+.sa-focus-header .sa-btn[data-sa-hide="left"],
+.sa-focus-header .sa-rail-more-toggle{
+  background:transparent;border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.sa-focus-header .sa-rail-more-toggle{justify-content:flex-start;text-align:left;min-height:28px;font-size:13px}
+
+/* 4) 折叠：收起时只藏 AI 材料 / 字号 / 护眼 三项 */
+.sa-focus-header[data-rail-more="closed"] .sa-ai-export,
+.sa-focus-header[data-rail-more="closed"] .sa-read-size,
+.sa-focus-header[data-rail-more="closed"] .sa-eye-toggle{display:none}
+
+/* 5) 护眼：竖条里的按钮跟纸色，主操作用纸墨两色反色 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-study-slot{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn:not(.primary){
+  background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.sa-clock-btn,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.sa-pager-btn{
+  background:var(--sa-eye-fg);color:var(--sa-eye-bg);border-color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-btn + .sa-clock-btn{
+  background:transparent;color:var(--sa-eye-fg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+
+/* 6) 讲义区顶部的工具按钮全部退成描边，把视觉重心让给正文（不折叠：这些都是核心动作） */
+.sa-reader-pane .sa-dock .sa-btn:not(.primary){
+  background:transparent;border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.sa-reader-pane .sa-dock .sa-btn:not(.primary):hover{background:var(--dsw-alias-interactive-bg-hover)}
 @container (max-width:860px){
  .sa-browser-pane{position:static;height:auto}
  .sa-learning-layout[data-full-browser="true"]{height:auto}
@@ -3712,7 +3834,14 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
    position:fixed 都没有**（本卡第一验收点）：整块只吃父容器给的高度，跟面板一起变宽变窄。
    .sa-les-pane 就是原来那张卡片的替代品：flex 列，头/正文/脚三段，窄到 280px 也不许溢出。 */
 .sa-les-pane{container-type:inline-size;container-name:sa-lesson;flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-.sa-les-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+/* 头部三段信息：标题组（h3 + 章·节）/ 备课方案说明 / 「换一节」按钮在 JSX 里是三个**平级**子元素。
+   原来这里是一行 flex + space-between，于是标题被方案说明挤成两行、章·节被挤成两行且「12.1」成孤字。
+   改成两列 grid：第 1 行是标题组 + 按钮，第 2 行方案说明**跨满整行**（含按钮下方那块宽度）——
+   标题独占整行宽、章·节不再断字，方案说明拿到全宽后也能少换一行。 */
+.sa-les-head{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:4px;align-items:start;padding:10px 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+.sa-les-head>div:first-child{grid-column:1;grid-row:1;min-width:0}
+.sa-les-head>[data-sa-les-plan]{grid-column:1 / -1;grid-row:2;min-width:0}
+.sa-les-head>.sa-les-switch{grid-column:2;grid-row:1;align-self:start}
 .sa-les-head h3{margin:0;font-size:15px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
 .sa-les-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 12px 8px}
 .sa-les-switch{flex:none;min-height:24px;padding:1px 8px;font-size:12px}
@@ -3903,6 +4032,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
    container-type 只为「分段条在 <300px 退化成图标」这条容器查询服务（卡 4.3）：
    宽度本来就是显式给的，加 inline-size 容器不会改变宽高计算。 */
 .sa-focus-chat{position:fixed;right:0;top:var(--sa-focus-chat-top,48px);bottom:0;z-index:2147483000;display:flex;flex-direction:column;gap:0;padding:0;box-sizing:border-box;overflow:hidden;width:var(--sa-focus-chat,360px);container-type:inline-size;container-name:sa-focus-chat;background-color:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm)}
+/* 护眼覆盖（第 2 轮）：右栏整列跟纸色。必须写在上面那条基线**之后** ——
+   tests/focus-three-column-probe.test.js:175 与 tests/focus-three-column-chat.test.js:436
+   都用 indexOf 取「文件里第一条 .sa-focus-chat 规则」，覆盖写在前面会把它们带红。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat{background-color:var(--sa-eye-bg);border-left-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
 .sa-focus-chat-inner{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%;box-sizing:border-box}
 /* 头部（2026-12-03 A 卡）：[标题] [模型胶囊] [会话胶囊] [⋯]，一行、超出省略。
    原来那一排 28px 小按钮 + 两个原生 select 全部退场 —— 原生 select 就是「丑」的根源。
@@ -3973,6 +4106,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-focus-chat-actions .sa-focus-chat-note{margin-right:auto}
 .sa-focus-chat-actions .sa-btn{min-height:30px;padding:3px 12px}
 .sa-focus-chat-note{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-caption);padding:2px 0}
+/* 7) 第 3 轮：右栏聊天空态居中成一屏提示，而不是漂在顶部的两行小字（带摘要标记的那条不动） */
+.sa-focus-chat-log > .sa-focus-chat-note:not([data-sa-focus-summary]){
+  margin:auto 0;padding:0 18px;text-align:center;font-size:13px;line-height:1.75;color:var(--dsw-alias-label-tertiary)}
 /* 三栏边界轴（2026-11-23 缺陷修复）：热区从 14px 提到 20px，与 .sa-read-splitter 同一手感
    （20px 宽居中在边界线上，够抓又不挡正文；竖线仍是中间 2px 的 ::before）。 */
 .sa-focus-boundary{position:fixed;top:0;bottom:0;width:20px;transform:translateX(-50%);cursor:ew-resize;touch-action:none;z-index:2147483004;background:transparent}
@@ -11851,6 +11987,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const [markNote, setMarkNote] = useState('');
       // AI 材料导出（2026-11-18 E1）：范围（当前文件/全部）+ 两格式入口 + 下载失败退 <pre> 复制。
       const [aiExportOpen, setAiExportOpen] = useState(false);
+      // 左栏「更多设置」折叠（2026-12-05 第 3 轮，用户授权把低频控件收起来）：
+      // 收起时只藏 AI 材料 / 字号 / 护眼 三项；用 CSS display:none 而不是条件渲染，
+      // 因为 tests/client.test.js:3330 靠虚拟树找护眼开关、:3360 靠 className 找三插槽。
+      const [railMoreOpen, setRailMoreOpen] = useState(false);
       const [aiExportScope, setAiExportScope] = useState('file');
       const [aiExportBusy, setAiExportBusy] = useState(false);
       const [aiExportNote, setAiExportNote] = useState('');
@@ -14103,7 +14243,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               // 块 A：右栏顶部的让位值（宿主顶栏高度，进专注时量一次，量不到 48px）
               '--sa-focus-chat-top': focusChatTopPx() } : {}) },
           'aria-label': selectedNode ? '知识点阅读：' + selectedNode.name : '知识点阅读区' },
-          focusReading && leftRailOpen ? h('div',{className:'sa-focus-header sa-study-header','data-focus-three-col':'true',style:{ '--sa-focus-rail': railWidth + 'px' }},
+          focusReading && leftRailOpen ? h('div',{className:'sa-focus-header sa-study-header','data-focus-three-col':'true','data-rail-more':railMoreOpen?'open':'closed',style:{ '--sa-focus-rail': railWidth + 'px' }},
             h('strong',null,focusReadingTitle),
             // 三栏探针：左栏可隐藏（隐藏后左侧浮出「显示左栏」）；Esc 仍可退出学习模式。
             h('button',{type:'button',className:'sa-btn','data-sa-hide':'left','aria-label':'隐藏左栏','title':'隐藏左栏（隐藏后点左侧浮标恢复；Esc 退出学习模式）',onClick:()=>toggleLeftRail(false)},'⟨ 收起左栏'),
@@ -14113,6 +14253,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               h('div',{className:'sa-study-slot sa-study-clock','data-slot':'clock'}, clockSlotContent),
               h('div',{className:'sa-study-slot sa-study-switch','data-slot':'switch'}, switchSlotContent),
               h('div',{className:'sa-study-slot sa-study-marks','data-slot':'marks'}, marksSlotContent)),
+            // 「更多设置」折叠开关（2026-12-05 第 3 轮）：收起时下面三项用 CSS 藏起来，
+            // 竖条首屏只剩「计时 / 翻篇 / 高光索引」三组主次分明的东西。
+            h('button',{type:'button',className:'sa-btn sa-rail-more-toggle','aria-expanded':railMoreOpen?'true':'false','aria-controls':'sa-rail-more-body',onClick:()=>setRailMoreOpen(v=>!v)},
+              railMoreOpen ? '▾ 收起设置' : '▸ 更多设置'),
             // AI 材料导出区（2026-11-18 E1）：一条入口，展开后选范围（当前文件/全部）+ 两格式（md/json）。
             // 下载走 Blob；webview 禁用 createObjectURL 时退页面内 <pre> 展示 + 复制。
             h('div',{className:'sa-ai-export','data-slot':'ai-export'},
