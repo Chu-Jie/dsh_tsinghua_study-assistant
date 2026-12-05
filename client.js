@@ -4504,6 +4504,421 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       return { blocks, total: sorted.length };
     }
 
+    // ---------------------------------------------------------------------
+    // 今日学习路线（2026-12-05「今日学习路线」卡）
+    //
+    // 把 1440 个知识点收敛成「今天学哪几个」：纯函数 buildDailyPlan + 今日页顶部一张卡。
+    // 口径（用户 2026-12-05）：整本书都算考点；科序 数电 > 离散 > 数据结构 > 物理；
+    // 物理电磁学（第 12～21 章，276 点）**不考不学**，所以可学总量（分母）是 1164。
+    //
+    // 这张卡只做「排今天」与「把结课结果回流」，不新增后端接口、不新建 JSON 文档、
+    // 不碰授课生成链路 —— 数据全部来自现有的 知识点网络 / 学习行为 / 课程 / 学期。
+    // ---------------------------------------------------------------------
+
+    /** 「每天几个点」的 localStorage 键：用户要求改完立刻生效、刷新后还记着（m06451）。 */
+    const PLAN_QUOTA_KEY = 'sa.plan.quota';
+    /** 兜底默认 6：用户 m06451 定「开始学起来一天肯定不止六个点」，所以这只是舒适区起点。 */
+    const PLAN_QUOTA_DEFAULT = 6;
+    /** 自定义输入的合法区间（卡面 §三2 3a：1~30，坏值回落默认）。 */
+    const PLAN_QUOTA_MIN = 1;
+    const PLAN_QUOTA_MAX = 30;
+
+    /** 科序与配额权重（卡面 §三2 规则1：数电 2 / 离散 1.5 / 数据结构 1.5 / 物理 1）。 */
+    const PLAN_COURSE_ORDER = ['c_digital', 'c_disc', 'c_ds', 'c_phy'];
+    const PLAN_COURSE_WEIGHT = { c_digital: 2, c_disc: 1.5, c_ds: 1.5, c_phy: 1 };
+    /** 课程.json 查不到名字时的兜底：界面上永不出现空科名，更不许出现 undefined。 */
+    const PLAN_COURSE_FALLBACK = { c_digital: '数电', c_disc: '离散数学', c_ds: '数据结构', c_phy: '大学物理' };
+
+    /** 期末（物理 2027-01-11，已在 学习台/日程.json 里）与学期起点（学期.json 2026-09-14）。 */
+    const PLAN_EXAM_DATE = '2027-01-11';
+    const PLAN_TERM_START = '2026-09-14';
+    /** 回测间隔阶梯（天）：学完第 1/3/7 天各回看一次；判过「过」的点按最长那档。 */
+    const PLAN_REVIEW_LADDER = [1, 3, 7];
+
+    /** 三种条目的中文与配色（只用既有的 sa-pill cat-* 类，不新造色值）。 */
+    const PLAN_KIND_LABEL = { new: '新学', retry: '重来', review: '回测' };
+    const PLAN_KIND_TONE = { new: 'cat-study', retry: 'cat-innovation', review: 'cat-work' };
+
+    /**
+     * 不参与「今天学什么」的章节 —— **数据表**，不要把这类判断散回代码里。
+     *
+     * 用户 2026-12-05 定：物理电磁学期末都不考、不学 = 第 12～21 章，共 276 点
+     * （静电场 40 / 电势 30 / 导体 20 / 电介质 31 / 恒定电流 24 / 磁场源 35 / 磁力 20 /
+     *  磁介质 28 / 电磁感应 31 / 麦克斯韦 17），所以分母 = 1440 − 276 = 1164。
+     *
+     * ⚠️ 每条都**绑 courseId**：`/^第1[2-9]章/` 若不绑课程，会把离散「第12章 基本的组合计数公式」
+     * 一起排掉 —— 那是要考的。
+     */
+    const PLAN_EXCLUDED_CHAPTER = [
+      { courseId: 'c_phy', pattern: /^第1[2-9]章/u },   // 物理 12 静电场 ~ 19 磁场中的磁介质
+      { courseId: 'c_phy', pattern: /^第2[01]章/u },    // 物理 20 电磁感应 / 21 麦克斯韦方程组
+    ];
+    /** 预留：整门课不考时往这里加 courseId（当前为空）。 */
+    const PLAN_EXCLUDED_COURSE = [];
+
+    /** 章节名去空白再匹配：真实数据里「第12章 静电场」与「第 12 章 静电场」两种写法并存。 */
+    function planChapterKey(chapter) {
+      return String(chapter ?? '').replace(/\s+/gu, '');
+    }
+
+    /** 这个点参不参与「今天学什么」（不进 items、不进 review、不计入分母）。 */
+    function isPlanExcluded(node) {
+      const courseId = String(node?.courseId ?? '');
+      if (PLAN_EXCLUDED_COURSE.includes(courseId)) return true;
+      const key = planChapterKey(node?.chapter);
+      return PLAN_EXCLUDED_CHAPTER.some((rule) => rule.courseId === courseId && rule.pattern.test(key));
+    }
+
+    /** 从「第 12 章」「12.3」里抠第一段数字；抠不出数字返回 null（排序时排最后，不造 0）。 */
+    function planOrderNo(text) {
+      const matched = /(\d+)/u.exec(String(text ?? ''));
+      return matched === null ? null : Number(matched[1]);
+    }
+
+    /**
+     * (章号, 节号, 原名) 升序 —— 按**数字**比，不是字符串：
+     * 「第10章」必须排在「第9章」之后；抠不出章号的排最后。
+     */
+    function comparePlanNodes(a, b) {
+      const ca = planOrderNo(a?.chapter);
+      const cb = planOrderNo(b?.chapter);
+      if (ca !== cb) {
+        if (ca === null) return 1;
+        if (cb === null) return -1;
+        return ca - cb;
+      }
+      const na = planOrderNo(a?.section);
+      const nb = planOrderNo(b?.section);
+      if (na !== nb) {
+        if (na === null) return 1;
+        if (nb === null) return -1;
+        return na - nb;
+      }
+      return String(a?.name ?? '').localeCompare(String(b?.name ?? ''), 'zh-Hans-CN');
+    }
+
+    /** `YYYY-MM-DD` → 本地零点毫秒；解析不了返回 null（别把时区偏移算进「几天」）。 */
+    function planLocalMidnight(value) {
+      const matched = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(String(value ?? '').trim());
+      if (matched === null) return null;
+      const date = new Date(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3]));
+      return Number.isFinite(date.getTime()) ? date.getTime() : null;
+    }
+
+    /** 两个时刻相差几个**自然日**（各自先落到本地零点，夏令时/时分秒都不影响结果）。 */
+    function planDayDiff(fromMs, toMs) {
+      const from = new Date(fromMs);
+      const to = new Date(toMs);
+      const fromDay = new Date(from.getFullYear(), from.getMonth(), from.getDate()).getTime();
+      const toDay = new Date(to.getFullYear(), to.getMonth(), to.getDate()).getTime();
+      return Math.round((fromDay - toDay) / 86400000);
+    }
+
+    /**
+     * 按权重把 `total` 个名额切给各科：先取整数部分，余数按「小数部分大的先给、同分按科序」。
+     * quota=6、权重 2/1.5/1.5/1 时正好是 2/2/1/1（卡面 §三2 规则1 的验收值）。
+     */
+    function planAllocateSlots(courseIds, total) {
+      const weights = courseIds.map((id) => PLAN_COURSE_WEIGHT[id] ?? 1);
+      const sum = weights.reduce((all, weight) => all + weight, 0);
+      const slots = courseIds.map(() => 0);
+      if (sum <= 0 || total <= 0) return slots;
+      const exact = weights.map((weight) => (total * weight) / sum);
+      exact.forEach((value, index) => { slots[index] = Math.floor(value); });
+      let left = total - slots.reduce((all, value) => all + value, 0);
+      const byFraction = exact
+        .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+        .sort((a, b) => ((b.fraction - a.fraction) || (a.index - b.index)));
+      for (let i = 0; i < byFraction.length && left > 0; i += 1) {
+        slots[byFraction[i].index] += 1;
+        left -= 1;
+      }
+      // 极端兜底（余数比科目还多）：按科序逐个补，绝不让 left 悬着
+      while (left > 0) {
+        for (let i = 0; i < slots.length && left > 0; i += 1) {
+          slots[i] += 1;
+          left -= 1;
+        }
+      }
+      return slots;
+    }
+
+    /**
+     * 今天该学什么（纯函数，无副作用、可单测）。
+     *
+     * @param {object} input
+     *   nodes    —— 知识点网络 `nodes`（只读；缺字段/混 null 都不炸）
+     *   behavior —— 学习行为：既接受整份文档（`{nodes}`），也接受 nodeId → 行为 的 map
+     *   courses  —— 课程.json（取课程名；查不到用兜底名，绝不渲染成 undefined）
+     *   now      —— Date 或任何「有 getTime 的对象」（**别写 instanceof Date**：测试在 vm 里跑）
+     *   quota    —— 今天排几个点；实际值来自 localStorage（见 readPlanQuota），这里只兜底
+     * @returns {{date: string, items: Array, review: Array, summary: object}}
+     */
+    function buildDailyPlan(input) {
+      const rawNow = input?.now;
+      // 跨 realm 的 Date 不算 instanceof：只认「有 getTime 的对象」，再用毫秒数在本 realm 重建。
+      const nowMs = Number.isFinite(rawNow) && typeof rawNow === 'number'
+        ? rawNow
+        : (rawNow !== null && typeof rawNow === 'object' && typeof rawNow.getTime === 'function'
+          ? rawNow.getTime()
+          : Date.now());
+      const date = formatDay(new Date(nowMs));
+
+      // 同一 id 只留第一条：网络被别的脚本写坏时同 id 可能出现两次（重复不该占两个名额）。
+      const seen = new Set();
+      const nodes = [];
+      for (const node of (Array.isArray(input?.nodes) ? input.nodes : [])) {
+        if (node === null || typeof node !== 'object') continue;
+        const id = typeof node.id === 'string' ? node.id : '';
+        if (id === '' || seen.has(id)) continue;
+        seen.add(id);
+        nodes.push(node);
+      }
+
+      // 排除范围**只在这里过滤**（卡面 §三2 规则7）：渲染层拿到的已经是干净列表。
+      const pool = nodes.filter((node) => !isPlanExcluded(node));
+
+      const behaviorInput = input?.behavior;
+      const behaviorNodes = behaviorInput !== null && typeof behaviorInput === 'object'
+        && behaviorInput.nodes !== null && typeof behaviorInput.nodes === 'object'
+        ? behaviorInput.nodes
+        : (behaviorInput !== null && typeof behaviorInput === 'object' ? behaviorInput : {});
+      const behaviorOfNode = (nodeId) => (
+        behaviorNodes[nodeId] !== null && typeof behaviorNodes[nodeId] === 'object' ? behaviorNodes[nodeId] : {}
+      );
+      const visitCountOf = (behavior) => (
+        typeof behavior.visitCount === 'number' && Number.isFinite(behavior.visitCount) ? behavior.visitCount : 0
+      );
+      const resultOf = (behavior) => (behavior.lastResult === 'pass' || behavior.lastResult === 'fail' ? behavior.lastResult : null);
+
+      const coursesInput = input?.courses;
+      const courseRows = Array.isArray(coursesInput?.courses)
+        ? coursesInput.courses
+        : (Array.isArray(coursesInput) ? coursesInput : []);
+      const courseNameById = new Map();
+      for (const course of courseRows) {
+        if (course === null || typeof course !== 'object' || typeof course.id !== 'string') continue;
+        const name = typeof course.name === 'string' ? course.name.trim() : '';
+        if (name !== '') courseNameById.set(course.id, name);
+      }
+      const courseNameOf = (courseId) => courseNameById.get(courseId) ?? PLAN_COURSE_FALLBACK[courseId] ?? courseId;
+
+      const rawQuota = Number(input?.quota);
+      const quota = Number.isInteger(rawQuota) && rawQuota >= PLAN_QUOTA_MIN && rawQuota <= PLAN_QUOTA_MAX
+        ? rawQuota
+        : PLAN_QUOTA_DEFAULT;
+
+      const daysSinceOf = (isoText) => {
+        const at = Date.parse(String(isoText ?? ''));
+        if (!Number.isFinite(at)) return null;
+        // planDayDiff(a, b) = a − b：距今几天 = 今天 − 那次学习
+        return planDayDiff(nowMs, at);
+      };
+
+      // 课程分组：先按用户定的科序，未知 courseId 追加在后面（不丢点，也不吃配额权重）。
+      const presentIds = [];
+      for (const node of pool) {
+        const id = String(node.courseId ?? '');
+        if (id === '' || presentIds.includes(id)) continue;
+        presentIds.push(id);
+      }
+      const courseIds = [
+        ...PLAN_COURSE_ORDER.filter((id) => presentIds.includes(id)),
+        ...presentIds.filter((id) => !PLAN_COURSE_ORDER.includes(id)),
+      ];
+      const nodesByCourse = new Map(courseIds.map((courseId) => [
+        courseId,
+        pool.filter((node) => String(node.courseId ?? '') === courseId).sort(comparePlanNodes),
+      ]));
+
+      const masteryOf = (node) => (typeof node.mastery === 'number' && Number.isFinite(node.mastery) ? node.mastery : 0);
+      // 掌握度到「精通」(3) 的点不再排新学、也不排回测：它已经会了。
+      // （既有测试把「今日页不出现精通点」钉住了；分母仍算它，口径不变。）
+      const isMastered = (node) => masteryOf(node) >= 3;
+      /** 48 小时内的「没过」：按自然日算就是今天或昨天。 */
+      const recentFailDays = (node) => {
+        const behavior = behaviorOfNode(node.id);
+        if (resultOf(behavior) !== 'fail') return null;
+        const days = daysSinceOf(behavior.lastLearnedAt);
+        return days !== null && days >= 0 && days <= 1 ? days : null;
+      };
+
+      // ---- 到期回测（规则2）----
+      const dueEntries = [];
+      for (const node of pool) {
+        if (isMastered(node)) continue;
+        const behavior = behaviorOfNode(node.id);
+        const days = daysSinceOf(behavior.lastLearnedAt);
+        if (days === null) continue;
+        const result = resultOf(behavior);
+        const interval = result === 'pass' ? PLAN_REVIEW_LADDER[PLAN_REVIEW_LADDER.length - 1] : PLAN_REVIEW_LADDER[0];
+        if (days < interval) continue;
+        dueEntries.push({ node, days, result });
+      }
+      // 48 小时内没过的点交给「重来」（规则4），这里不重复排回测。
+      const reviewPool = dueEntries
+        .filter((entry) => recentFailDays(entry.node) === null)
+        .sort((a, b) => (
+          (b.days - a.days)
+          || (courseIds.indexOf(String(a.node.courseId ?? '')) - courseIds.indexOf(String(b.node.courseId ?? '')))
+          || comparePlanNodes(a.node, b.node)
+        ));
+
+      const items = [];
+      const used = new Set();
+      const pushItem = (node, kind, reason) => {
+        const courseId = String(node.courseId ?? '');
+        items.push({
+          nodeId: node.id,
+          title: String(node.name ?? ''),
+          courseId,
+          courseName: courseNameOf(courseId),
+          chapter: String(node.chapter ?? ''),
+          section: node.section === null || node.section === undefined ? '' : String(node.section),
+          reason,
+          kind,
+        });
+        used.add(node.id);
+      };
+
+      // 回测先占位（规则2：最多 2 个名额，优先于新学）
+      const reviewSlots = Math.min(2, Math.max(0, quota), reviewPool.length);
+      for (let i = 0; i < reviewSlots; i += 1) {
+        const entry = reviewPool[i];
+        pushItem(entry.node, 'review', `${entry.days} 天前学过，该回看`);
+      }
+
+      // ---- 每科游标（规则3）：第一个「没学过」或「上次没过」的点，48 小时内没过的提到第 1 位（规则4）----
+      const candidatesFor = (courseId) => {
+        const ordered = (nodesByCourse.get(courseId) ?? []).filter((node) => {
+          if (isMastered(node)) return false;
+          const behavior = behaviorOfNode(node.id);
+          return visitCountOf(behavior) === 0 || resultOf(behavior) === 'fail';
+        });
+        const recent = ordered.filter((node) => recentFailDays(node) !== null);
+        const rest = ordered.filter((node) => recentFailDays(node) === null);
+        return [...recent, ...rest];
+      };
+
+      const newSlots = Math.max(0, quota - reviewSlots);
+      const slots = planAllocateSlots(courseIds, newSlots);
+
+      const reasonForNew = (node) => {
+        const courseId = String(node.courseId ?? '');
+        const chapter = String(node.chapter ?? '') === '' ? '未分章' : String(node.chapter);
+        const ordered = nodesByCourse.get(courseId) ?? [];
+        const position = ordered
+          .filter((item) => visitCountOf(behaviorOfNode(item.id)) === 0)
+          .findIndex((item) => item.id === node.id) + 1;
+        return `${courseNameOf(courseId)} · ${chapter} · 第 ${position > 0 ? position : 1} 个没学的点`;
+      };
+      const reasonForRetry = (node) => {
+        const days = recentFailDays(node);
+        if (days === 0) return '今天没过，先补回来';
+        if (days === 1) return '昨天没过';
+        return '上次没过';
+      };
+      const pushCandidate = (node) => {
+        const isRetry = resultOf(behaviorOfNode(node.id)) === 'fail';
+        pushItem(node, isRetry ? 'retry' : 'new', isRetry ? reasonForRetry(node) : reasonForNew(node));
+      };
+
+      // 第一轮：按各科配额取（每科按游标顺序）
+      courseIds.forEach((courseId, index) => {
+        const list = candidatesFor(courseId).filter((node) => !used.has(node.id));
+        const want = Math.min(slots[index] ?? 0, list.length);
+        for (let i = 0; i < want; i += 1) pushCandidate(list[i]);
+      });
+      // 第二轮：某科没排满 → 名额转给下一科（规则6）；余数给最靠前还没排满的科目（规则1）
+      let guard = 0;
+      while (items.length < quota && guard < (newSlots * courseIds.length) + 10) {
+        let added = false;
+        for (const courseId of courseIds) {
+          if (items.length >= quota) break;
+          const list = candidatesFor(courseId).filter((node) => !used.has(node.id));
+          if (list.length === 0) continue;
+          pushCandidate(list[0]);
+          added = true;
+          break;
+        }
+        guard += 1;
+        if (!added) break;
+      }
+
+      // 今天没排上的到期回测（items 之外的积压；「待回测 M」= 已排 + 积压）
+      const review = reviewPool.slice(reviewSlots).map((entry) => ({
+        nodeId: entry.node.id,
+        title: String(entry.node.name ?? ''),
+        reason: `${entry.days} 天前学过，该回看`,
+        daysSince: entry.days,
+      }));
+
+      const total = pool.length;
+      const passed = pool.filter((node) => resultOf(behaviorOfNode(node.id)) === 'pass').length;
+      const examMs = planLocalMidnight(PLAN_EXAM_DATE);
+      const termMs = planLocalMidnight(PLAN_TERM_START);
+      const daysLeft = examMs === null ? 0 : Math.max(0, planDayDiff(examMs, nowMs));
+      const daysSinceStart = termMs === null ? 1 : Math.max(1, planDayDiff(nowMs, termMs));
+      // 进度斜率（卡面 §三3 的公式，写成人话）：按「学期至今平均每天过几个」外推到考前。
+      //   projected = passed + floor(passed / daysSinceStart * daysLeft)
+      //   pacePercent = round(min(projected, total) / total * 100)
+      const projected = passed + Math.floor((passed / daysSinceStart) * daysLeft);
+      const pacePercent = total > 0
+        ? Math.max(0, Math.min(100, Math.round((Math.min(projected, total) / total) * 100)))
+        : 0;
+
+      return {
+        date,
+        items,
+        review,
+        summary: {
+          passed,
+          remaining: Math.max(0, total - passed),
+          dueReview: items.filter((item) => item.kind === 'review').length + review.length,
+          pacePercent,
+          daysLeft,
+          // 下面两个是卡面签名之外补的：进度行要写「已过 N / 1164」，分母得能拿到
+          total,
+          daysSinceStart,
+        },
+      };
+    }
+
+    /**
+     * 读「每天几个点」：坏值（空、0、'abc'、31…）一律回落 6，并夹到 1~30。
+     * 只读 localStorage，**绝不写数据目录**（卡面明确：quota 不进 学习台/*.json）。
+     */
+    function readPlanQuota(storage) {
+      const target = storage === undefined ? safeLocalStorage() : storage;
+      if (target === null || target === undefined || typeof target.getItem !== 'function') return PLAN_QUOTA_DEFAULT;
+      let raw = null;
+      try {
+        raw = target.getItem(PLAN_QUOTA_KEY);
+      } catch {
+        return PLAN_QUOTA_DEFAULT;
+      }
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < PLAN_QUOTA_MIN || value > PLAN_QUOTA_MAX) return PLAN_QUOTA_DEFAULT;
+      return value;
+    }
+
+    /** 写「每天几个点」：非法值也回落到 6（写入值就是实际生效值，界面据此立刻重排）。 */
+    function writePlanQuota(value, storage) {
+      const target = storage === undefined ? safeLocalStorage() : storage;
+      const parsed = Number(value);
+      const next = Number.isInteger(parsed) && parsed >= PLAN_QUOTA_MIN && parsed <= PLAN_QUOTA_MAX
+        ? parsed
+        : PLAN_QUOTA_DEFAULT;
+      if (target !== null && target !== undefined && typeof target.setItem === 'function') {
+        try {
+          target.setItem(PLAN_QUOTA_KEY, String(next));
+        } catch {
+          /* 隐私模式下写不了：这次改了能生效，下次打开回到默认 */
+        }
+      }
+      return next;
+    }
+
     /**
      * 把 `/schedule/parse` 的失败结果翻成一句人话（面板里直接显示）。
      *
@@ -4740,7 +5155,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     // 页签：今日
     // ---------------------------------------------------------------------
 
-    function TodayTab({ docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage }) {
+    function TodayTab({ docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson }) {
       const term = docs.term?.terms?.find((t) => t.id === docs.term?.currentId) ?? docs.term?.terms?.[0] ?? null;
       const week = currentTeachingWeek(term, now);
       const tasks = useMemo(() => (objectList(docs.tasks?.tasks)), [docs.tasks]);
@@ -4813,8 +5228,42 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const [aiNote, setAiNote] = useState(null);
       const [aiBusy, setAiBusy] = useState(false);
 
+      // ---- 今天该学什么（2026-12-05 今日学习路线卡）----
+      // 「每天几个点」是**用户设置**（localStorage `sa.plan.quota`）：改完立刻重排，刷新后仍记得。
+      const [quota, setQuota] = useState(() => readPlanQuota());
+      const changeQuota = (value) => setQuota(writePlanQuota(value));
+      // 卡面 §三2 3a：改了 quota 不用重新加载页面 —— 把它放进 useMemo 的依赖里即可。
+      const todayPlan = useMemo(() => buildDailyPlan({
+        nodes: objectList(docs.knowledgeNetwork?.nodes),
+        behavior: docs.learningBehavior ?? null,
+        courses: docs.courses ?? null,
+        now,
+        quota,
+      }), [docs.knowledgeNetwork, docs.learningBehavior, docs.courses, now, quota]);
+      // 只读提示：6 点是舒适区，「约 32 点/天」才是考前全覆盖 —— 让用户自己决定加时还是砍章。
+      const fullCoverPerDay = todayPlan.summary.daysLeft > 0
+        ? Math.ceil(todayPlan.summary.total / todayPlan.summary.daysLeft)
+        : 0;
+      const planRows = todayPlan.items;
+
       // 日期输入框的展示值：空串表示「没动过」，跟今天走（跨天刷新后自动落到新的一天）
       const draftDate = draft.date === '' ? formatDay(now) : draft.date;
+
+      /**
+       * 「每天几个点」下拉：3 / 6 / 10 / 自定义…。
+       * 自定义走 window.prompt（静态渲染/烟测里没有 prompt，就保持原值不动）。
+       */
+      const onQuotaSelect = (raw) => {
+        if (raw === 'custom') {
+          const answer = typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt(`每天学几个点？（1~${PLAN_QUOTA_MAX}）`, String(quota))
+            : null;
+          if (answer === null || answer === undefined) return;
+          changeQuota(answer);
+          return;
+        }
+        changeQuota(raw);
+      };
 
       /**
        * 把草稿写回**空白表单**（失败路径用）。
@@ -5110,6 +5559,46 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           ? h('div', { className: 'sa-card sa-muted' }, TEXT.noTerm)
           : h('div', { className: 'sa-muted', style: { marginBottom: 10 } },
               `${term.name}　${formatDay(now)}　${TEXT.weekdays[isoWeekday(now)] ?? ''}` + (week.inTerm ? '' : term.startDate && parseDay(now) < parseDay(term.startDate) ? '（尚未开学）' : '（已放假）')),
+
+        h('div', { className: 'sa-card', 'data-sa-plan': 'daily' },
+          h('div', { className: 'sa-dock' },
+            h('h3', { className: 'sa-grow' }, '今天该学什么'),
+            // 卡面 §三2 3a：每天几个点是**可改设置**，不改数据文件、不加接口。
+            h('span', { className: 'sa-muted' }, '每天'),
+            h('select', {
+              className: 'sa-cat-select',
+              value: String(quota),
+              'aria-label': '每天学几个点',
+              title: '每天排几个新点（3 / 6 / 10 或自定义 1~30）；改完立刻重排，下次打开还记得',
+              onChange: (e) => onQuotaSelect(e.target.value),
+            },
+              ['3', '6', '10'].map((value) => h('option', { value, key: value }, `${value} 点`)),
+              String(quota) === '3' || String(quota) === '6' || String(quota) === '10'
+                ? null
+                : h('option', { value: String(quota), key: 'current' }, `${quota} 点`),
+              h('option', { value: 'custom', key: 'custom' }, '自定义…')),
+            h('span', { className: 'sa-muted' }, `考前全覆盖需约 ${fullCoverPerDay} 点/天`),
+          ),
+          planRows.length === 0
+            // 卡面 §三3 的空态原文：一条都没有时别留白，也别假装有安排。
+            ? h('div', { className: 'sa-muted' }, '今天的点都过了，休息一下；或者去「知识点」自己挑一个。')
+            : h('div', { className: 'sa-cat' },
+                planRows.map((item) => h('div', { className: 'sa-cat-item', key: item.nodeId },
+                  h('div', { className: 'sa-cat-row' },
+                    h('span', { className: `sa-pill ${PLAN_KIND_TONE[item.kind] ?? 'cat-study'}` }, PLAN_KIND_LABEL[item.kind] ?? '新学'),
+                    h('span', { className: 'sa-cat-title', title: item.reason },
+                      `${item.courseName}${item.chapter === '' ? '' : ` · ${item.chapter}`}　${item.title}`),
+                    typeof onStartLesson === 'function'
+                      ? h('button', { className: 'sa-btn', onClick: () => onStartLesson(item.nodeId) }, '开始')
+                      : null,
+                  )),
+                )),
+          // 进度行（卡面 §三3）：一眼看清「已过多少 / 还剩多少 / 按现在速度能覆盖多少」。
+          h('div', { className: 'sa-muted', style: { marginTop: 8 } },
+            `已过 ${todayPlan.summary.passed} / ${todayPlan.summary.total}`
+            + ` · 待回测 ${todayPlan.summary.dueReview}`
+            + ` · 按当前速度考前约能覆盖 ${todayPlan.summary.pacePercent}%`),
+        ),
 
         h('div', { className: 'sa-card' },
           h('div', { className: 'sa-dock' },
@@ -11017,6 +11506,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         finished: false,
       });
       const [run, setRun] = useState(null);
+      // 结课判「过 / 没过」（2026-12-05）：'' = 还没答；'saving'；'pass' / 'fail' = 已记；'error'
+      const [verdict, setVerdict] = useState('');
+      const [verdictError, setVerdictError] = useState('');
       // 「没讲清，换个说法」（v2）：每屏的历史、展开状态、输入框、正在替换成哪一条
       const [retells, setRetells] = useState({});
       const [retellShow, setRetellShow] = useState({});
@@ -11223,6 +11715,40 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         callback?.();
       };
 
+      /**
+       * 结课判「学会了 / 还没学会」（2026-12-05 今日学习路线卡）。
+       *
+       * 发的是 `seconds: 0` 的专用请求：这节课的时长与访问已经在 `finish()` 那次记过了，
+       * 这里只把判定写回 学习行为.json（服务端跳过时长、lastRun 与访问计数）。
+       */
+      const recordVerdict = async (passed) => {
+        if (verdict === 'saving' || verdict === 'pass' || verdict === 'fail') return;
+        setVerdict('saving');
+        setVerdictError('');
+        const finalScore = lessonScore(step, screens);
+        const finalIndex = total > 0 ? Math.max(0, Math.min(total - 1, step.index)) : 0;
+        try {
+          const result = await postStudy('/lesson/progress', {
+            node: nodeId,
+            seconds: 0,
+            completed: true,
+            checks: { total: finalScore.total, correct: finalScore.correct },
+            passed,
+            screenIndex: finalIndex,
+          });
+          if (result?.ok !== true) {
+            const reason = LESSON_ERROR_TEXT[result?.error] ?? result?.detail ?? result?.error ?? `HTTP ${result?.status ?? '?'}`;
+            throw new Error(reason);
+          }
+          if (!mountedRef.current) return;
+          setVerdict(passed ? 'pass' : 'fail');
+        } catch (failure) {
+          if (!mountedRef.current) return;
+          setVerdict('error');
+          setVerdictError(String(failure?.message ?? failure));
+        }
+      };
+
       let body = null;
       let footer = null;
 
@@ -11260,8 +11786,24 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           resultOk
             ? h('p', { className: 'sa-muted' }, `已记进学习记录：${run?.seconds ?? 0} 秒，掌握度跟着涨了一档。`)
             : h('p', { className: 'sa-error' }, `成绩没写进学习记录（${run?.result?.error ?? '未知原因'}），但课上完了。`),
+          // 结课判「过 / 没过」：写回 学习行为.json，明天的「今天该学什么」会照它排（没过 → 重来）。
+          h('p', { className: 'sa-muted' }, '这节课过了吗？判过会记进学习行为，明天的路线照它排。'),
           h('div', { className: 'sa-les-actions' },
-            h('button', { className: 'sa-btn primary', onClick: finishAndClose }, '回到知识点')));
+            h('button', {
+              className: 'sa-btn primary',
+              disabled: verdict === 'saving' || verdict === 'pass' || verdict === 'fail',
+              onClick: () => recordVerdict(true),
+            }, verdict === 'pass' ? '已记：学会了' : '学会了'),
+            h('button', {
+              className: 'sa-btn',
+              disabled: verdict === 'saving' || verdict === 'pass' || verdict === 'fail',
+              onClick: () => recordVerdict(false),
+            }, verdict === 'fail' ? '已记：还没学会' : '还没学会')),
+          verdict === 'error'
+            ? h('p', { className: 'sa-error' }, `判定没记上（${verdictError}），可以再点一次。`)
+            : null,
+          h('div', { className: 'sa-les-actions' },
+            h('button', { className: 'sa-btn', onClick: finishAndClose }, '回到知识点')));
       } else if (screen !== null) {
         const goals = index === 0 && Array.isArray(lesson?.goals) ? lesson.goals : [];
         const options = Array.isArray(screen.check?.options) ? screen.check.options : [];
@@ -17108,7 +17650,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           h('button', { className: 'sa-btn', style: { marginTop: 8 }, onClick: refresh }, TEXT.retry),
         );
       } else if (tab === 'today') {
-        body = h(TodayTab, { docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage });
+        body = h(TodayTab, { docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson: onOpenKnowledge });
       } else if (tab === 'schedule') {
         body = h(ScheduleTab, { docs, now, refresh, busy, run, setBusy });
       } else if (tab === 'deadlines') {
@@ -17522,6 +18064,16 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // 测试直接拿它们验「关键词命中 / 兜底 / 覆盖优先 / 旧条目缺省 work」。
         classifyByKeyword,
         buildScheduleBoard,
+        // 今日学习路线（2026-12-05）：排今天的主线是纯函数，测试直接喂真/夹具数据验
+        // 「配额分配 / 回测插队 / 数字章节排序 / 昨天没过优先 / 不重复 / 空态 / 排除范围」。
+        buildDailyPlan,
+        isPlanExcluded,
+        PLAN_EXCLUDED_CHAPTER,
+        PLAN_COURSE_ORDER,
+        PLAN_QUOTA_KEY,
+        PLAN_QUOTA_DEFAULT,
+        readPlanQuota,
+        writePlanQuota,
         // 今明两天的日程筛选（2026-11-25 二改）：纯函数，测试验「只有今天 → 只有今天」「明天进得来」「后天进不来」
         twoDayScheduleEntries,
         withinTwoDayDeadline,

@@ -378,9 +378,13 @@ test('学习行为：空骨架可校验；缺 masterySource / 多了 mastery 字
   assert.equal(validateDoc('learningBehavior', noSource).reason, 'behavior-bad-mastery-source');
 });
 
-test('学习行为：字段白名单恰好六个（多一个就落不了盘）', () => {
+test('学习行为：字段白名单恰好十个（多一个就落不了盘）', () => {
+  // 2026-12-05「今日学习路线」卡：结课判过要写回 lastResult / passedAt / passCount / failCount，
+  // 而 validateDoc 是白名单（未知字段直接拒），所以白名单从六扩到十 —— 这是**契约变更**，
+  // 不是为了让测试变绿：多塞任何别的字段（比如 mastery）依然被 behavior-unknown-field 挡回。
   assert.deepEqual(LEARNING_BEHAVIOR_FIELDS, [
     'firstLearnedAt', 'lastLearnedAt', 'visitCount', 'totalMinutes', 'masterySource', 'masteryUpdatedAt',
+    'lastResult', 'passedAt', 'passCount', 'failCount',
   ]);
   const bad = { version: DOC_VERSION, nodes: { 'k 带空格': behavior() }, updatedAt: null };
   assert.equal(validateDoc('learningBehavior', bad).reason, 'behavior-bad-node-id', 'nodeId 走同一套 id 白名单');
