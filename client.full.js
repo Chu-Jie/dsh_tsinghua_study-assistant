@@ -10407,9 +10407,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           const uprightBody = mathUpright(name);
           if (uprightUpper === null && uprightLower === null) return [uprightBody];
           return [h('span', { key: nextKey(), style: { display: 'inline-flex', flexDirection: 'column', alignItems: 'center', verticalAlign: 'middle', margin: '0 2px', lineHeight: 1.15 } },
-            uprightUpper === null ? null : h('span', { key: nextKey(), style: mathLimit }, ...uprightUpper),
+            // 2026-12-06 修 React #62（面板整块崩成「面板渲染失败」）：mathLimit 是**函数**（它自己返回
+            // 一个带小字号样式的 <span>），以前把函数本身当 style 传进 h('span')，React 的 assertValidProps
+            // 见到 typeof style !== 'object' 直接 throw。凡是带上下限的直立命令都会踩到，
+            // 例如 `\lim_{x\to0}`、`\max_{i}`、`\min_{i}`（资料分析.json 里有 92 处）。
+            uprightUpper === null ? null : mathLimit(uprightUpper),
             uprightBody,
-            uprightLower === null ? null : h('span', { key: nextKey(), style: mathLimit }, ...uprightLower))];
+            uprightLower === null ? null : mathLimit(uprightLower))];
         }
         if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
           const numerator = readArgument();

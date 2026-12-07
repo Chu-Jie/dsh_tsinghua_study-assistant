@@ -25,6 +25,13 @@ function createFakeReact() {
   const React = {
     createElement(type, props, ...children) {
       const flat = children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false);
+      // 2026-12-06 起替身也照真 React 的语义抛：`assertValidProps` 见到 style 不是对象
+      // （字符串、函数……）就直接 throw `Minified React error #62`，浏览器里的表现是
+      // 整个面板变成「面板渲染失败」。替身不校验的话，这类错只能等用户点出来。
+      if (typeof type === 'string' && props !== null && props !== undefined
+        && props.style !== null && props.style !== undefined && typeof props.style !== 'object') {
+        throw new Error(`style 必须是对象，<${type}> 收到的是 ${typeof props.style}：${String(props.style).slice(0, 60)}`);
+      }
       // 真 React 把 children 放在 `props.children` 上；元素上那份是本项目测试的旧约定，
       // 保留它是因为 100+ 处断言直接读 `.children`（2026-11-12 决定不迁移）。
       // 两份都给，等于让「只在假形状下成立」的写法同时暴露在两种读法下——
@@ -2708,6 +2715,73 @@ test('注解类命令：\\boxed / \\xrightarrow / \\underbrace / 长箭头都不
   const dbinom = lib.latexNodes('\\dbinom{n}{k}', 'b8');
   assert.ok(!flat(dbinom).includes('dbinom'), flat(dbinom));
   assert.ok(find(dbinom, (node) => node.props?.style?.display === 'inline-flex').length > 0, '\\dbinom 要上下叠');
+});
+
+test('公式里带上下限的直立命令（\\lim_ / \\max_ / \\min_）不能把函数当 style 传（React #62）', () => {
+  const test = statefulClient();
+  const lib = test.half.DESCRIPTORS.internals;
+
+  // 2026-12-06 用户实测「点着点着面板整块崩成『面板渲染失败：Minified React error #62』」：
+  // `mathLimit` 是函数（返回带小字号样式的 span），以前在 \lim_{}/\max_{}/\min_{} 分支里
+  // 被当成 style 传给 h('span')，真 React 的 assertValidProps 见到 typeof !== 'object' 就 throw。
+  // 资料分析.json 里 \min_ 55 处、\max_ 28 处、\lim_ 9 处，翻到任一带这些命令的知识点都会炸。
+  const collectBadStyle = (nodes) => {
+    const bad = [];
+    const walk = (item) => {
+      if (item === null || item === undefined || item === false) return;
+      if (typeof item === 'string' || typeof item === 'number') return;
+      if (Array.isArray(item)) { for (const child of item) walk(child); return; }
+      if (item.props !== null && item.props !== undefined
+        && item.props.style !== null && item.props.style !== undefined
+        && typeof item.props.style !== 'object') {
+        bad.push({ type: item.type, style: typeof item.props.style });
+      }
+      walk(item.children ?? []);
+    };
+    walk(nodes);
+    return bad;
+  };
+
+  const cases = [
+    '\\lim_{x\\to 0}\\frac{\\sin x}{x}',
+    '\\lim_{n\\to\\infty}2(n-1)^{2}',
+    '\\max_{1\\le i\\le n} a_i',
+    '\\min_{i\\in S} b_i',
+    '\\sup_{n} x_n',
+    '\\det_{n\\times n} A',
+  ];
+  for (const tex of cases) {
+    const nodes = lib.latexNodes(tex, 'lim');
+    const bad = collectBadStyle(nodes);
+    assert.equal(bad.length, 0, `${tex} 渲染出了非对象的 style：${JSON.stringify(bad)}`);
+    const text = (function flat(list, out) {
+      for (const item of list) {
+        if (item === null || item === undefined || item === false) continue;
+        if (typeof item === 'string' || typeof item === 'number') { out.push(String(item)); continue; }
+        if (Array.isArray(item)) { flat(item, out); continue; }
+        flat(item.children ?? [], out);
+      }
+      return out.join('');
+    })(nodes, []);
+    // 上下限要真的印出来（以前这个分支只印命令名、或者干脆崩）。
+    // 注意 `\lim` 正常排版就是直立的三字母 lim，所以只查「有没有反斜杠漏出来」。
+    assert.ok(!text.includes('\\'), `${tex} 把反斜杠命令漏进正文了：${text}`);
+  }
+
+  // 讲义正文里的块级公式也走同一条链
+  const page = lib.materialPreviewNodes('$$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$$ 与行内 $\\min_{i} a_i$', 'ml');
+  assert.equal(collectBadStyle(page).length, 0, 'materialPreviewNodes 里也不能出现函数 style');
+  // 上限/下限的文字必须出现（否则等于「静默吞掉」，也是回归）
+  const pageText = (function flat(list, out) {
+    for (const item of list) {
+      if (item === null || item === undefined || item === false) continue;
+      if (typeof item === 'string' || typeof item === 'number') { out.push(String(item)); continue; }
+      if (Array.isArray(item)) { flat(item, out); continue; }
+      flat(item.children ?? [], out);
+    }
+    return out.join('');
+  })(page, []);
+  assert.ok(pageText.includes('0') && pageText.includes('lim'), `上下限没印出来：${pageText}`);
 });
 
 test('material preview: 教材页正文按「排版」读，页眉/分隔线丢掉、公式真排版', () => {
