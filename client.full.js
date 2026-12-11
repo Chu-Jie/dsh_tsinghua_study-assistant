@@ -4353,6 +4353,18 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-focus-chat-actions .sa-focus-chat-note{margin-right:auto}
 .sa-focus-chat-actions .sa-btn{min-height:30px;padding:3px 12px}
 .sa-focus-chat-note{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-caption);padding:2px 0}
+/* 粘贴发图（2026-12-11 阶段二）：预览条在输入框上方，缩略图 48px，右上角 ×。
+   前端只挂 blob URL 做预览，**不在客户端拼 base64**（base64 只出现在上传那一次请求体里）。 */
+.sa-focus-paste-bar{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0 0}
+.sa-focus-paste-chip{position:relative;display:inline-flex;width:48px;height:48px;border:1px solid var(--dsw-alias-border-l1);border-radius:max(var(--dsw-radius-sm,6px),8px);overflow:hidden;background:var(--dsw-alias-bg-layer-2)}
+.sa-focus-paste-thumb{width:48px;height:48px;object-fit:cover;display:block}
+.sa-focus-paste-x{position:absolute;top:0;right:0;width:16px;height:16px;line-height:14px;padding:0;border:0;border-left:1px solid var(--dsw-alias-border-l1);border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0 0 0 var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;cursor:pointer}
+.sa-focus-paste-x:hover{background:var(--dsw-alias-bg-layer-2)}
+.sa-focus-paste-hint{font-size:12px;color:var(--dsw-alias-label-caption)}
+/* 护眼开着时预览条也跟着暖色，别在暖纸上贴一排冷边框 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-paste-chip{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);background:var(--sa-eye-bg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-paste-x{background:var(--sa-eye-bg);color:var(--sa-eye-fg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-paste-hint{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
 /* 7) 第 3 轮：右栏聊天空态居中成一屏提示，而不是漂在顶部的两行小字（带摘要标记的那条不动） */
 .sa-focus-chat-log > .sa-focus-chat-note:not([data-sa-focus-summary]){
   margin:auto 0;padding:0 18px;text-align:center;font-size:13px;line-height:1.75;color:var(--dsw-alias-label-tertiary)}
@@ -16066,6 +16078,86 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     }
 
     /**
+     * 粘贴发图（2026-12-11 卡，阶段二）—— 纯函数与前端常量。
+     *
+     * 分工：前端只负责「从剪贴板挑图 → 校验 → 预览 → 上传」，**不把 base64 拼进会话**。
+     * base64 只出现在 `POST /assistant/attachment` 那一次请求体里，服务端把它写成二进制
+     * 落到 `学习台/助手会话/附件/<会话id>/`，会话 JSON 里只留相对路径引用。
+     */
+    const PASTE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+    const PASTE_IMAGE_MAX_COUNT = 4;
+    const PASTE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+    /**
+     * 从 paste 事件的 `clipboardData.items` 里挑出可发的图（**纯函数，便于单测**）。
+     *
+     * 卡 ⑦ 说得明白：假 React 渲染不出真实粘贴事件，所以这段逻辑必须抽出来单独测。
+     * 只认 png / jpeg / webp、单张 ≤8MB；非图片（比如从 Word 复制的一段文字）**不算错误**，
+     * 直接跳过让浏览器按默认粘贴处理。
+     *
+     * @param {ArrayLike<object>} items DataTransferItem 列表（也接受 File 列表，测试方便）
+     * @returns {{accepted: Array<{file:object,name:string,mime:string,bytes:number}>,
+     *   rejected: Array<{name:string,reason:string}>}}
+     */
+    function pickPastedImages(items) {
+      const list = Array.isArray(items) ? items : Array.from(items ?? []);
+      const accepted = [];
+      const rejected = [];
+      for (const item of list) {
+        if (item === null || item === undefined || typeof item !== 'object') continue;
+        // DataTransferItem 走 getAsFile()；直接传 File 的场合（单测）就用它本身
+        const file = typeof item.getAsFile === 'function' ? item.getAsFile() : item;
+        if (file === null || file === undefined || typeof file !== 'object') continue;
+        const mime = String(file.type ?? '').toLowerCase();
+        if (!PASTE_IMAGE_TYPES.includes(mime)) {
+          if (mime.startsWith('image/')) rejected.push({ name: String(file.name ?? ''), reason: 'bad-type' });
+          continue;
+        }
+        const bytes = Number(file.size) || 0;
+        if (bytes <= 0) { rejected.push({ name: String(file.name ?? ''), reason: 'empty' }); continue; }
+        if (bytes > PASTE_IMAGE_MAX_BYTES) { rejected.push({ name: String(file.name ?? ''), reason: 'too-large' }); continue; }
+        const name = typeof file.name === 'string' && file.name.trim() !== ''
+          ? file.name.trim()
+          : `粘贴图片-${accepted.length + 1}`;
+        accepted.push({ file, name, mime, bytes });
+      }
+      return { accepted, rejected };
+    }
+
+    /**
+     * 把一张图读成 base64（**不含 `data:` 前缀**，服务端那侧本来也会再剥一次）。
+     * 只在 uploadPastedImage 里被调用一次，读完即用、不缓存、不进 state。
+     */
+    function readPastedImageBase64(file) {
+      return new Promise((resolve, reject) => {
+        const Reader = typeof FileReader === 'function' ? FileReader : null;
+        if (Reader === null) { reject(new Error('这个浏览器不支持粘贴图片。')); return; }
+        const reader = new Reader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const comma = result.indexOf(',');
+          if (comma < 0) { reject(new Error('这张图读不出来，换一张试试。')); return; }
+          resolve(result.slice(comma + 1));
+        };
+        reader.onerror = () => reject(new Error('这张图读不出来，换一张试试。'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    /** 预览用 blob URL：拿不到（老浏览器 / 测试替身）就返回空串，界面退化成占位方块。 */
+    function createPastePreviewUrl(file) {
+      if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return '';
+      try { return URL.createObjectURL(file); } catch { return ''; }
+    }
+
+    /** 释放预览用 blob URL（删图、发送成功、传图失败后重来时都要调，避免内存泄漏）。 */
+    function revokePastePreview(url) {
+      if (typeof url !== 'string' || url === '') return;
+      if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+      try { URL.revokeObjectURL(url); } catch { /* 释放失败不影响业务 */ }
+    }
+
+    /**
      * 专注三栏的右栏聊天面板（卡 ③ 块 D）。
      *
      * 能力对齐用户拍板（「完整可用」）：多轮对话 + 选模型 + 会话列表（新建/切换/改名/归档）。
@@ -16107,6 +16199,10 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const [renameDraft, setRenameDraft] = useState('');
       const [sessionError, setSessionError] = useState('');
       const [hasSummary, setHasSummary] = useState(false);
+      // 阶段二（2026-12-11）：粘贴进来的图先挂在预览条上，点发送才上传。
+      // 只存 File 引用 + blob 预览地址，**不存 base64**（base64 读出来就用、用完就丢）。
+      const [pendingImages, setPendingImages] = useState([]);
+      const [pasteNotice, setPasteNotice] = useState('');
       // 2026-12-03 A 卡：两个视图 + 三个浮层（模型 / 会话 / ⋯）。
       // pane 只切显隐、不卸载视图 —— 切回聊天对话不丢，切回上课课件进度不丢（卡 4.3）。
       const [pane, setPane] = useState('chat');
@@ -16272,6 +16368,86 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           .catch((error) => setSessionError(String(error?.message ?? error)));
       };
 
+      /** 撤销一张预览：同时释放 blob 对象 URL（不释放就是内存泄漏）。 */
+      const dropPastedImage = (id) => {
+        setPendingImages((current) => current.filter((item) => {
+          if (item.id !== id) return true;
+          revokePastePreview(item.previewUrl);
+          return false;
+        }));
+      };
+
+      /**
+       * 输入框粘贴：只接图片，纯文本粘贴**原样交给浏览器**（不 preventDefault）。
+       * 超过 4 张 / 超 8MB / 格式不支持都不静默吞，在输入框下面提示一句。
+       */
+      const onPasteImage = (event) => {
+        const items = event?.clipboardData?.items;
+        if (items === undefined || items === null) return;
+        const picked = pickPastedImages(items);
+        if (picked.accepted.length === 0 && picked.rejected.length === 0) return;
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        const room = Math.max(0, PASTE_IMAGE_MAX_COUNT - pendingImages.length);
+        const take = picked.accepted.slice(0, room);
+        const overflow = picked.accepted.length - take.length;
+        if (take.length > 0) {
+          setPendingImages(pendingImages.concat(take.map((item, index) => ({
+            id: `paste-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+            file: item.file,
+            name: item.name,
+            mime: item.mime,
+            bytes: item.bytes,
+            previewUrl: createPastePreviewUrl(item.file),
+          }))));
+        }
+        const notes = [];
+        if (overflow > 0) notes.push(`一条消息最多 ${PASTE_IMAGE_MAX_COUNT} 张，多出的 ${overflow} 张没加`);
+        for (const item of picked.rejected) {
+          notes.push(item.reason === 'too-large'
+            ? `「${item.name}」超过 8MB，没加`
+            : item.reason === 'bad-type'
+              ? `「${item.name}」不是 png / jpeg / webp，没加`
+              : `「${item.name}」是空图，没加`);
+        }
+        setPasteNotice(notes.join('；'));
+      };
+
+      /**
+       * 上传一张粘贴图：`POST /assistant/attachment` → 服务端落盘并回引用 `{path,name,mime,bytes}`。
+       * 抛出的错带 `pasteUpload: true`，用来区分「图没传上去」与「模型没答上来」——
+       * 前者要把预览条还给用户（不用重新截图），后者不该重复上传。
+       */
+      const uploadPastedImage = async (sid, image) => {
+        const dataBase64 = await readPastedImageBase64(image.file);
+        const response = await fetch(`${API}/assistant/attachment`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
+          body: JSON.stringify({
+            conversationId: sid,
+            name: image.name,
+            mime: image.mime,
+            dataBase64,
+          }),
+        });
+        const result = await response.json().catch(() => null);
+        if (result === null || result.ok !== true) {
+          const reason = typeof result?.reason === 'string' ? result.reason : '';
+          const error = new Error(reason === 'too-large'
+            ? '这张图超过 8MB，发不出去。'
+            : (reason === 'bad-magic' || reason === 'bad-mime')
+              ? '这张图的格式不支持（只收 png / jpeg / webp）。'
+              : '图片没传上去，稍后再试。');
+          error.pasteUpload = true;
+          throw error;
+        }
+        return {
+          path: String(result.path ?? ''),
+          name: String(result.name ?? image.name),
+          mime: String(result.mime ?? image.mime),
+          bytes: Number(result.bytes) || image.bytes,
+        };
+      };
+
       /**
        * 发一次问答：先把用户这句追加进对话再发请求（失败时也能看到自己问了什么），
        * 成功后把回复追加进同一条对话；**失败不自动重发**，避免一次手滑变成重复扣额度。
@@ -16279,11 +16455,15 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const send = () => {
         if (busy) return;
         const text = draft.trim();
-        if (text === '') return;
+        // 阶段二：只有图、没有字也允许发（后端 content 可为空「仅当」有 attachments）
+        const images = pendingImages.slice();
+        if (text === '' && images.length === 0) return;
         if (typeof fetch !== 'function') { setFailure('当前环境没法发请求。'); return; }
         const history = messages.concat([{ role: 'user', content: text }]);
         setMessages(history);
         setDraft('');
+        setPendingImages([]);
+        setPasteNotice('');
         setFailure('');
         setBusy(true);
         // 界面上下文：取不到就是空对象（后端归一为空串，不会凭空多出一条 system）
@@ -16315,9 +16495,22 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 return String(result.session.id);
               });
         ensureSession
-          .then((sid) => {
+          .then(async (sid) => {
             setConversationId(sid);
             payload.conversationId = sid;
+            // 阶段二：先把图一张张落盘换引用，再把引用挂到最后一条 user 消息上。
+            // 串行上传（≤4 张）比一次开四个大 body 稳；任何一张失败就整轮不发，
+            // 绝不让「半条带图消息」落进会话。
+            if (images.length > 0) {
+              const refs = [];
+              for (const image of images) {
+                refs.push(await uploadPastedImage(sid, image));
+              }
+              payload.messages = payload.messages.map((item, index) => (
+                index === payload.messages.length - 1 ? { ...item, attachments: refs } : item
+              ));
+              for (const image of images) revokePastePreview(image.previewUrl);
+            }
             return fetch(`${API}/assistant/reply`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
@@ -16348,7 +16541,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
             // 会话已落盘/更新：刷新列表（首条消息后标题也会变成自动命名）
             refreshSessions(includeArchived);
           })
-          .catch((error) => setFailure(String(error?.message ?? error)))
+          .catch((error) => {
+            setFailure(String(error?.message ?? error));
+            // 图没传上去（不是模型没答上来）：把预览条还给用户，重新点发送即可，不用重新截图
+            if (error?.pasteUpload === true && images.length > 0) {
+              setPendingImages((current) => (current.length > 0 ? current : images));
+            }
+          })
           .finally(() => setBusy(false));
       };
 
@@ -16963,22 +17162,54 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
           ? h('div', { className: 'sa-focus-chat-note', role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `出错了：${failure}`)
           : null,
         h('div', { className: 'sa-focus-chat-compose' },
+          // 阶段二：粘贴预览条（缩略图 48px，右上角 ×），在输入框上方
+          pendingImages.length > 0
+            ? h('div', { className: 'sa-focus-paste-bar', 'data-sa-paste-bar': true },
+                pendingImages.map((image) => h('span', { className: 'sa-focus-paste-chip', key: image.id },
+                  image.previewUrl !== ''
+                    ? h('img', {
+                        className: 'sa-focus-paste-thumb',
+                        src: image.previewUrl,
+                        alt: image.name,
+                        title: image.name,
+                        width: 48,
+                        height: 48,
+                      })
+                    : h('span', { className: 'sa-focus-paste-thumb', title: image.name }),
+                  h('button', {
+                    className: 'sa-focus-paste-x',
+                    type: 'button',
+                    title: `去掉「${image.name}」`,
+                    'aria-label': `去掉「${image.name}」`,
+                    disabled: busy,
+                    onClick: () => dropPastedImage(image.id),
+                  }, '×'),
+                )),
+              )
+            : null,
+          pasteNotice !== ''
+            ? h('div', { className: 'sa-focus-chat-note', role: 'status' }, pasteNotice)
+            : null,
           h('textarea', {
             className: 'sa-input sa-focus-chat-input',
             value: draft,
             rows: 3,
-            placeholder: '粘贴要问的文本…（Enter 发送，Shift+Enter 换行）',
+            placeholder: '粘贴截图或要问的文本…（Enter 发送，Shift+Enter 换行）',
             'aria-label': '向学习助手提问',
             disabled: busy,
             onChange: (event) => setDraft(String(event?.target?.value ?? '')),
             onKeyDown,
+            onPaste: onPasteImage,
           }),
           h('div', { className: 'sa-focus-chat-actions' },
-            h('span', { className: 'sa-focus-chat-note' }, 'Enter 发送 · Shift+Enter 换行'),
+            h('span', { className: 'sa-focus-chat-note' },
+              pendingImages.length > 0
+                ? `Enter 发送 · Shift+Enter 换行 · 已加 ${pendingImages.length}/${PASTE_IMAGE_MAX_COUNT} 张图`
+                : 'Enter 发送 · Shift+Enter 换行 · 可直接粘贴截图'),
             h('button', {
               className: 'sa-btn primary',
               type: 'button',
-              disabled: busy || draft.trim() === '',
+              disabled: busy || (draft.trim() === '' && pendingImages.length === 0),
               onClick: send,
             }, busy ? '思考中…' : '发送'),
           ),
@@ -18571,6 +18802,11 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // 否则「索引有数据、界面渲染成空白」这种问题只能靠重启宿主以后肉眼发现。
         materialsTab: MaterialsTab,
         knowledgeTab: KnowledgeTab,
+        // 粘贴发图（2026-12-11 阶段二）：挑图这段是纯函数，测试直接喂假的 DataTransferItem 验
+        // 「png/jpeg/webp 过、超大/格式不对/空图拒、非图片原样忽略」。
+        pickPastedImages,
+        PASTE_IMAGE_MAX_BYTES,
+        PASTE_IMAGE_MAX_COUNT,
         // 资料树（2026-10-30 W3b）：纯函数派生，测试直接验「从 path 目录段分组」「其他兜底」「不读新 schema 字段」
         buildMaterialsTree,
         materialFolderKey,

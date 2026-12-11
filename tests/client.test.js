@@ -5265,3 +5265,67 @@ test('详解配图路由：仍走 /materials/image 白名单，alt 带「图 N�
   assert.equal(typeof img.props.onError, 'function', '图被删时仍要能收起破图框');
   assert.equal(nodeText(figure.children[2]), '图 1｜与门电路', 'page=0 时不追加「教材第 0 页」');
 });
+
+// ---------------------------------------------------------------------------
+// 粘贴发图（2026-12-11 卡，阶段二）
+// 假 React 渲染不出真实粘贴事件，所以挑图逻辑抽成了纯函数 pickPastedImages，
+// 这里直接喂假的 DataTransferItem 验行为（卡 ⑦）。
+// ---------------------------------------------------------------------------
+
+test('pickPastedImages：png / jpeg / webp 过；纯文本粘贴忽略且不算错误', () => {
+  const { half } = loadClient();
+  const pick = half.DESCRIPTORS.internals.pickPastedImages;
+  const items = [
+    { getAsFile: () => ({ name: 'a.png', type: 'image/png', size: 1024 }) },
+    { getAsFile: () => ({ name: 'b.jpg', type: 'image/jpeg', size: 2048 }) },
+    { getAsFile: () => ({ name: 'c.webp', type: 'image/webp', size: 4096 }) },
+    { getAsFile: () => null },
+    { getAsFile: () => ({ name: 'note.txt', type: 'text/plain', size: 12 }) },
+  ];
+  const picked = pick(items);
+  assert.equal(picked.accepted.length, 3);
+  assert.deepEqual(Array.from(picked.accepted, (item) => item.mime), ['image/png', 'image/jpeg', 'image/webp'], '跨 realm 的数组要先搬回本域再比');
+  assert.equal(picked.rejected.length, 0, '纯文本不该被算成「被拒的图」');
+  assert.equal(picked.accepted[0].bytes, 1024);
+});
+
+test('pickPastedImages：超 8MB / 空图 / gif 各自拒掉，名字能带到提示里', () => {
+  const { half } = loadClient();
+  const pick = half.DESCRIPTORS.internals.pickPastedImages;
+  const picked = pick([
+    { getAsFile: () => ({ name: '大图.png', type: 'image/png', size: half.DESCRIPTORS.internals.PASTE_IMAGE_MAX_BYTES + 1 }) },
+    { getAsFile: () => ({ name: '空图.png', type: 'image/png', size: 0 }) },
+    { getAsFile: () => ({ name: '动图.gif', type: 'image/gif', size: 100 }) },
+    { getAsFile: () => ({ name: '刚好.png', type: 'image/png', size: half.DESCRIPTORS.internals.PASTE_IMAGE_MAX_BYTES }) },
+  ]);
+  assert.equal(picked.accepted.length, 1, '刚好 8MB 应当放行');
+  assert.equal(picked.accepted[0].name, '刚好.png');
+  assert.deepEqual(Array.from(picked.rejected, (item) => item.reason), ['too-large', 'empty', 'bad-type']);
+  assert.deepEqual(Array.from(picked.rejected, (item) => item.name), ['大图.png', '空图.png', '动图.gif']);
+});
+
+test('pickPastedImages：没给文件名的图自动补一个可读名字', () => {
+  const { half } = loadClient();
+  const pick = half.DESCRIPTORS.internals.pickPastedImages;
+  const picked = pick([
+    { getAsFile: () => ({ type: 'image/png', size: 10 }) },
+  ]);
+  assert.equal(picked.accepted[0].name, '粘贴图片-1');
+});
+
+test('粘贴发图：一条最多 4 张、单张 8MB（常量与 ⑨ 验收同源）', () => {
+  const { half } = loadClient();
+  assert.equal(half.DESCRIPTORS.internals.PASTE_IMAGE_MAX_COUNT, 4);
+  assert.equal(half.DESCRIPTORS.internals.PASTE_IMAGE_MAX_BYTES, 8 * 1024 * 1024);
+});
+
+test('粘贴发图：输入框挂上了 onPaste，预览条 / 删除按钮 / 提示都在源码里', () => {
+  const source = fs.readFileSync(path.join(HERE, '..', 'client.full.js'), 'utf8');
+  assert.match(source, /onPaste:\s*onPasteImage/, 'textarea 必须挂 paste 处理');
+  assert.match(source, /sa-focus-paste-bar/, '预览条要有容器');
+  assert.match(source, /sa-focus-paste-x/, '每张预览要有删除按钮');
+  assert.match(source, /\/assistant\/attachment/, '发送前要走落盘接口');
+  // 卡 ⑨：客户端不许自己拼 base64（data:image 只允许出现在服务端组装那一段）
+  assert.equal((source.match(/data:image/g) ?? []).length, 0, 'client.full.js 里不该出现 data:image');
+  assert.equal((fs.readFileSync(path.join(HERE, '..', 'client.js'), 'utf8').match(/data:image/g) ?? []).length, 0, 'client.js 同样不许出现');
+});

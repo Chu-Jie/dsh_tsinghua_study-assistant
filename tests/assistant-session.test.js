@@ -22,6 +22,7 @@ import {
   COMPRESS_TRIGGER_TURNS,
   DEFAULT_SESSION_TITLE,
   KEEP_RECENT_TURNS,
+  SESSION_TITLE_MAX_CHARS,
   TITLE_MAX_CHARS,
   appendMessages,
   applySummary,
@@ -31,6 +32,7 @@ import {
   buildIndexEntry,
   buildNewSession,
   buildSendMessages,
+  buildSessionTitle,
   buildSummaryPrompt,
   createSession,
   deriveTitle,
@@ -395,4 +397,77 @@ test('buildIndexEntry：摘要头折叠到 60 字、messageCount 正确、不含
   assert.equal(entry.messageCount, 2);
   assert.equal(Array.from(entry.summaryHead).length, 60);
   assert.equal('messages' in entry, false, '索引条目不带整段 messages');
+});
+
+// ---------------------------------------------------------------------------
+// 阶段一（2026-12-11 卡）：固定命名「学科 · 第X章 · 知识点 · MM-DD」
+// 纯函数 buildSessionTitle 不读盘；取值（课程名/章/节点名）由 api.js 查完再传进来，
+// 所以这里只钉「拼装规则」，按卡 ⑨ 逐条覆盖。
+// ---------------------------------------------------------------------------
+
+const TITLE_AT = '2026-12-11T02:00:00.000Z'; // 本地 +08 → 2026-12-11
+
+test('buildSessionTitle：三段齐全 → 「学科 · 第X章 · 知识点 · MM-DD」', () => {
+  const title = buildSessionTitle({
+    courseName: '数据结构',
+    chapter: '第8章 图的基本概念',
+    nodeTitle: '握手定理',
+    createdAt: TITLE_AT,
+  });
+  assert.equal(title, '数据结构 · 第8章 · 握手定理 · 12-11');
+});
+
+test('buildSessionTitle：缺章只跳这一段，不做「未知」占位', () => {
+  const title = buildSessionTitle({ courseName: '数据结构', nodeTitle: '握手定理', createdAt: TITLE_AT });
+  assert.equal(title, '数据结构 · 握手定理 · 12-11');
+  assert.equal(title.includes('未知'), false);
+});
+
+test('buildSessionTitle：只有知识点也能成标题', () => {
+  assert.equal(buildSessionTitle({ nodeTitle: '握手定理', createdAt: TITLE_AT }), '握手定理 · 12-11');
+});
+
+test('buildSessionTitle：三段全缺回空串（调用方据此退回首句 20 字，不出现「未知·未知」）', () => {
+  assert.equal(buildSessionTitle({}), '');
+  assert.equal(buildSessionTitle({ createdAt: TITLE_AT }), '', '只有日期不算有内容');
+  assert.equal(buildSessionTitle(null), '');
+  // 落到 appendMessages：空标题 → 老行为 deriveTitle
+  const empty = buildNewSession({ id: 'asst_fb' }, T0);
+  const first = '这是一条很长很长的第一条用户提问内容超过二十个字应当被截断';
+  const after = appendMessages(empty, [userMsg(first)], T0, { title: buildSessionTitle({}) });
+  assert.equal(after.title, deriveTitle(first));
+  assert.equal(Array.from(after.title).length, TITLE_MAX_CHARS);
+});
+
+test('buildSessionTitle：超过 40 字截断并加省略号（按码点切）', () => {
+  const title = buildSessionTitle({
+    courseName: '数字电子技术基础',
+    chapter: '第14章 时序逻辑电路的分析与设计方法',
+    nodeTitle: '同步时序逻辑电路的状态转换表与状态图绘制',
+    createdAt: TITLE_AT,
+  });
+  const chars = Array.from(title);
+  assert.equal(chars.length, SESSION_TITLE_MAX_CHARS + 1, '40 字 + 省略号');
+  assert.equal(chars[chars.length - 1], '…');
+  assert.equal(title.startsWith('数字电子技术基础 · 第14章'), true);
+});
+
+test('buildSessionTitle：章名各种写法都收敛成「第N章」', () => {
+  assert.equal(buildSessionTitle({ chapter: '第12章 静电场', createdAt: TITLE_AT }), '第12章 · 12-11');
+  assert.equal(buildSessionTitle({ chapter: '第2章', createdAt: TITLE_AT }), '第2章 · 12-11');
+  assert.equal(buildSessionTitle({ chapter: '8', createdAt: TITLE_AT }), '第8章 · 12-11');
+  assert.equal(buildSessionTitle({ chapter: '绪论', createdAt: TITLE_AT }), '绪论 · 12-11', '认不出来的原样保留');
+});
+
+test('appendMessages：传了固定标题就用它；titleCustom=true 时仍不覆盖', () => {
+  const empty = buildNewSession({ id: 'asst_fixed' }, T0);
+  const fixed = buildSessionTitle({
+    courseName: '大学物理B(2)', chapter: '第12章 静电场', nodeTitle: '电偶极子', createdAt: TITLE_AT,
+  });
+  const after = appendMessages(empty, [userMsg('这个公式怎么推的'), asstMsg('这样推')], T0, { title: fixed });
+  assert.equal(after.title, '大学物理B(2) · 第12章 · 电偶极子 · 12-11');
+
+  const custom = { ...buildNewSession({ id: 'asst_c2', title: '我自己的名' }, T0), titleCustom: true };
+  const kept = appendMessages(custom, [userMsg('随便问')], T0, { title: fixed });
+  assert.equal(kept.title, '我自己的名', '手动改名永远不被自动标题覆盖');
 });
