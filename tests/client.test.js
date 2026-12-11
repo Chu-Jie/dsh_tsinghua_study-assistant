@@ -5329,3 +5329,364 @@ test('粘贴发图：输入框挂上了 onPaste，预览条 / 删除按钮 / 提
   assert.equal((source.match(/data:image/g) ?? []).length, 0, 'client.full.js 里不该出现 data:image');
   assert.equal((fs.readFileSync(path.join(HERE, '..', 'client.js'), 'utf8').match(/data:image/g) ?? []).length, 0, 'client.js 同样不许出现');
 });
+
+// ═══════════════ 「上次位置」落盘 + 一键跳回（2026-12-11 m07152） ═══════════════
+//
+// 用户原话：「打开知识点界面时自动停在上一次学到的位置」。
+// 位置只记「界面停在哪」这一个事实，存浏览器 localStorage（键 sa_kp_last_position），
+// 不动 学习台/ 任何 JSON、不加接口。下面验的是纯函数（校验 / 退路 / 文案）与源码级红线。
+
+/** 一份合法存档（形状与 client.full.js 的注释一致）。 */
+const KP_LAST_POSITION_OK = Object.freeze({
+  v: 1,
+  at: '2026-12-11T12:22:37.501Z',
+  courseId: 'c_digital',
+  selected: 'k_1a98522930',
+  view: 'mind',
+  filter: 'all',
+  detailPath: null,
+});
+
+test('normalizeKpLastPosition：合法存档全过；坏 JSON / v 不符 / 幽灵节点 / 非法视图或筛选一律整份丢弃', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodeIds = ['k_1a98522930', 'k_other'];
+  const courseIds = ['c_digital'];
+  const ok = lib.normalizeKpLastPosition(KP_LAST_POSITION_OK, { nodeIds, courseIds });
+  assert.equal(ok.selected, 'k_1a98522930');
+  assert.equal(ok.courseId, 'c_digital');
+  assert.equal(ok.view, 'mind');
+  assert.equal(ok.filter, 'all');
+  assert.equal(ok.v, 1);
+  assert.equal(ok.detailPath, null);
+  // localStorage 里拿到的就是字符串，得能直接吃
+  assert.equal(lib.normalizeKpLastPosition(JSON.stringify(KP_LAST_POSITION_OK), { nodeIds }).selected, 'k_1a98522930');
+  // 时间解析不出来不丢记录，只是胶囊不带时间
+  assert.equal(lib.normalizeKpLastPosition({ ...KP_LAST_POSITION_OK, at: '不是时间' }, {}).at, '');
+
+  const bad = [
+    ['坏 JSON', '{bad json'],
+    ['空串', ''],
+    ['v 不是 1', { ...KP_LAST_POSITION_OK, v: 999 }],
+    ['v 缺失', { ...KP_LAST_POSITION_OK, v: undefined }],
+    ['selected 全是空格', { ...KP_LAST_POSITION_OK, selected: '   ' }],
+    ['selected 是数字', { ...KP_LAST_POSITION_OK, selected: 42 }],
+    ['selected 缺失', { ...KP_LAST_POSITION_OK, selected: undefined }],
+    ['幽灵节点', { ...KP_LAST_POSITION_OK, selected: 'k_不存在' }],
+    ['视图非法', { ...KP_LAST_POSITION_OK, view: 'timeline' }],
+    ['视图缺失', { ...KP_LAST_POSITION_OK, view: undefined }],
+    ['筛选非法', { ...KP_LAST_POSITION_OK, filter: '不存在的筛' }],
+    ['整条是数组', [KP_LAST_POSITION_OK]],
+    ['整条是 null', null],
+  ];
+  for (const [why, value] of bad) {
+    assert.equal(lib.normalizeKpLastPosition(value, { nodeIds, courseIds }), null, `${why} 必须整份丢弃`);
+  }
+  // 学科查得到才行；空学科（节点本来就没 courseId）放行
+  assert.equal(lib.normalizeKpLastPosition({ ...KP_LAST_POSITION_OK, courseId: 'c_ghost' }, { courseIds }), null, '学科不在课程表里要整份丢');
+  assert.equal(lib.normalizeKpLastPosition({ ...KP_LAST_POSITION_OK, courseId: '' }, { courseIds }).selected, 'k_1a98522930', '空学科放行');
+  // 没给 / 给了空数组（docs 还没到，网络是空的）⇒ 不做存在性校验，别把好记录裁掉
+  assert.equal(lib.normalizeKpLastPosition({ ...KP_LAST_POSITION_OK, selected: 'k_不存在' }, {}).selected, 'k_不存在');
+  assert.equal(lib.normalizeKpLastPosition({ ...KP_LAST_POSITION_OK, selected: 'k_不存在' }, { nodeIds: [] }).selected, 'k_不存在');
+});
+
+test('pickResumeNode：取 lastLearnedAt 最大且节点仍存在的那个；幽灵 id / 空表 ⇒ null；时间相同取先出现的', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = [
+    { id: 'k_a', name: '二极管与门', courseId: 'c_digital', chapter: '第3章 门电路' },
+    { id: 'k_b', name: 'B 点', courseId: 'c_digital' },
+    { id: 'k_c', name: 'C 点', courseId: 'c_math' },
+  ];
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const picked = lib.pickResumeNode({
+    k_a: { lastLearnedAt: '2026-12-11T12:22:37.501Z' },
+    k_b: { lastLearnedAt: '2026-12-11T13:00:00.000Z' },
+    k_c: { lastLearnedAt: '2026-12-09T08:00:00.000Z' },
+  }, nodesById);
+  assert.equal(picked.id, 'k_b', '要取时间最新的那个');
+  assert.equal(picked.node.name, 'B 点');
+  assert.equal(picked.at, '2026-12-11T13:00:00.000Z', 'at 要带回去给胶囊算「多久前」');
+  // 幽灵 id（行为里有、网络里没有）不算，哪怕它时间最新
+  const skipGhost = lib.pickResumeNode({
+    k_ghost: { lastLearnedAt: '2026-12-12T00:00:00.000Z' },
+    k_a: { lastLearnedAt: '2026-12-11T12:22:37.501Z' },
+  }, nodesById);
+  assert.equal(skipGhost.id, 'k_a');
+  // 空表 / 时间都不可解析 / 节点表是空的 ⇒ null（调用方保持现状默认）
+  assert.equal(lib.pickResumeNode({}, nodesById), null);
+  assert.equal(lib.pickResumeNode(null, nodesById), null);
+  assert.equal(lib.pickResumeNode(undefined, nodesById), null);
+  assert.equal(lib.pickResumeNode({ k_a: {} }, nodesById), null);
+  assert.equal(lib.pickResumeNode({ k_a: { lastLearnedAt: '昨天' } }, nodesById), null);
+  assert.equal(lib.pickResumeNode({ k_a: { lastLearnedAt: '2026-12-11T12:22:37.501Z' } }, []), null, '网络空着时不许落点');
+  // 时间相同：取先出现的那个（Object 键序稳定，结果可复现）
+  const tie = lib.pickResumeNode({
+    k_a: { lastLearnedAt: '2026-12-11T12:00:00.000Z' },
+    k_b: { lastLearnedAt: '2026-12-11T12:00:00.000Z' },
+  }, nodesById);
+  assert.equal(tie.id, 'k_a', '时间相同取先出现的');
+  // 组件里传的是 netNodes 数组：数组形式也要认
+  assert.equal(lib.pickResumeNode({ k_c: { lastLearnedAt: '2026-12-11T12:00:00.000Z' } }, nodes).id, 'k_c');
+});
+
+test('formatLastSeen：刚刚 / N 分钟前 / N 小时前 / N 天前，解析失败不给时间', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const now = Date.parse('2026-12-11T18:00:00.000Z');
+  const ago = (ms) => new Date(now - ms).toISOString();
+  assert.equal(lib.formatLastSeen(ago(0), now), '刚刚');
+  assert.equal(lib.formatLastSeen(ago(9 * 60 * 1000), now), '刚刚', '9 分钟算「刚刚」');
+  assert.equal(lib.formatLastSeen(ago(10 * 60 * 1000), now), '10 分钟前', '整 10 分钟起进「N 分钟前」');
+  assert.equal(lib.formatLastSeen(ago(59 * 60 * 1000), now), '59 分钟前');
+  assert.equal(lib.formatLastSeen(ago(60 * 60 * 1000), now), '1 小时前');
+  assert.equal(lib.formatLastSeen(ago(3 * 60 * 60 * 1000), now), '3 小时前');
+  assert.equal(lib.formatLastSeen(ago(23 * 60 * 60 * 1000), now), '23 小时前');
+  assert.equal(lib.formatLastSeen(ago(24 * 60 * 60 * 1000), now), '1 天前');
+  assert.equal(lib.formatLastSeen(ago(5 * 24 * 60 * 60 * 1000), now), '5 天前');
+  // 解析不出来 ⇒ 空串（胶囊仍显示章节 + 名字）
+  assert.equal(lib.formatLastSeen('不是时间', now), '');
+  assert.equal(lib.formatLastSeen('', now), '');
+  assert.equal(lib.formatLastSeen(null, now), '');
+  assert.equal(lib.formatLastSeen(undefined, now), '');
+  // 时钟偏了（存档时间在未来）不许算出负数
+  assert.equal(lib.formatLastSeen(new Date(now + 60 * 1000).toISOString(), now), '刚刚');
+});
+
+test('knowledgeNodeBranchKeys：给出「根 → 章 / 节」的展开路径；找不到给空数组', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const tree = [{
+    key: 'course:c_digital', kind: 'course', label: '数字电路', children: [{
+      key: 'chapter:c_digital|3', kind: 'chapter', label: '第3章 门电路', children: [{
+        key: 'section:c_digital|3|3.1', kind: 'section', label: '3.1 二极管与门', children: [
+          { key: 'node:k_1a98522930', kind: 'node', label: '二极管与门', children: [] },
+        ],
+      }],
+    }],
+  }];
+  assert.deepEqual(
+    Array.from(lib.knowledgeNodeBranchKeys(tree, 'k_1a98522930')),
+    ['course:c_digital', 'chapter:c_digital|3', 'section:c_digital|3|3.1'],
+    '树/导图要按这条路径展开，否则选中的点根本没渲染',
+  );
+  assert.deepEqual(Array.from(lib.knowledgeNodeBranchKeys(tree, 'k_不存在')), []);
+  assert.deepEqual(Array.from(lib.knowledgeNodeBranchKeys([], 'k_1a98522930')), []);
+  assert.deepEqual(Array.from(lib.knowledgeNodeBranchKeys(null, 'k_1a98522930')), []);
+  assert.deepEqual(Array.from(lib.knowledgeNodeBranchKeys(tree, null)), []);
+});
+
+test('「上次位置」落盘：写 → 合并 → 读回同一份；坏数据整份丢弃；localStorage 抛错时全程静默', () => {
+  const store = new Map();
+  const stub = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const lib = loadClient({ localStorage: stub }).half.DESCRIPTORS.internals;
+  assert.equal(lib.readKpLastPosition(), null, '空表：没有存档');
+  const written = lib.writeKpLastPosition({ courseId: 'c_digital', selected: 'k_1a98522930', view: 'mind', filter: 'all', detailPath: null });
+  assert.equal(written.selected, 'k_1a98522930');
+  assert.equal(store.has('sa_kp_last_position'), false, '300ms 合并窗口内不落盘（导图里连点不连写）');
+  lib.flushKpLastPosition();
+  assert.equal(typeof store.get('sa_kp_last_position'), 'string');
+  const back = lib.readKpLastPosition();
+  assert.equal(back.selected, 'k_1a98522930');
+  assert.equal(back.courseId, 'c_digital');
+  assert.equal(back.view, 'mind');
+  assert.equal(back.filter, 'all');
+  assert.ok(Number.isFinite(Date.parse(back.at)), 'at 要能解析（胶囊靠它算「多久前」）');
+  assert.deepEqual(
+    Object.keys(back).sort(),
+    ['at', 'courseId', 'detailPath', 'filter', 'selected', 'v', 'view'],
+    '只存这七个键，别把整份文档塞进浏览器存储',
+  );
+  // selected 为空：什么都不写，也不擦掉已有的位置（关掉详情不等于「没在上一个点」）
+  assert.equal(lib.writeKpLastPosition({ courseId: '', selected: null, view: 'mind', filter: 'all' }), null);
+  lib.flushKpLastPosition();
+  assert.equal(lib.readKpLastPosition().selected, 'k_1a98522930', '关掉详情不该擦掉位置');
+  // 坏数据：整份当没有
+  store.set('sa_kp_last_position', '{bad json');
+  assert.equal(lib.readKpLastPosition(), null, '坏 JSON 整份丢弃');
+  store.set('sa_kp_last_position', JSON.stringify({ ...KP_LAST_POSITION_OK, v: 999 }));
+  assert.equal(lib.readKpLastPosition(), null, 'v 不符整份丢弃');
+  store.set('sa_kp_last_position', JSON.stringify({ v: 1, selected: 'k_1a98522930' }));
+  assert.equal(lib.readKpLastPosition(), null, '缺视图/筛选也要整份丢弃，不许部分采用');
+  // localStorage 一碰就抛（无痕 / 被禁）：不崩、当没有、写也静默
+  const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+  const lib2 = loadClient({ localStorage: throwing }).half.DESCRIPTORS.internals;
+  assert.equal(lib2.readKpLastPosition(), null);
+  assert.doesNotThrow(() => { lib2.writeKpLastPosition({ selected: 'k_a', view: 'mind', filter: 'all' }); }, '写不许抛');
+  assert.equal(lib2.flushKpLastPosition(), false, '写失败回 false，静默降级为现状');
+});
+
+test('「上次位置」源码级：键名收敛在一个常量、读写都包 try/catch、自动落点只跑一次、胶囊在工具条顶部', () => {
+  const source = fs.readFileSync(path.join(HERE, '..', 'client.full.js'), 'utf8');
+  // 键名只写一处（常量），避免两处手打字符串写错一个字母就静默失效
+  assert.equal((source.match(/'sa_kp_last_position'/g) ?? []).length, 1, '键名只写一处（KP_LAST_POSITION_KEY）');
+  assert.ok((source.match(/KP_LAST_POSITION_KEY/g) ?? []).length >= 3, '常量要在「定义 + 读 + 写」三处出现');
+  const slice = (start, length = 900) => {
+    const at = source.indexOf(start);
+    assert.ok(at > 0, `源码里找不到 ${start}`);
+    return source.slice(at, at + length);
+  };
+  for (const [name, why] of [['function readKpLastPosition', '读'], ['function writeKpLastPosition', '写'], ['function flushKpLastPosition', '落盘']]) {
+    const body = slice(name, 1200);
+    assert.match(body, /try\s*\{/, `${why}要包 try`);
+    assert.match(body, /catch/, `${why}要包 catch（无痕 / 被禁时静默降级）`);
+  }
+  // 只写这一个对象：不许把整份 docs / 正文 / base64 塞进浏览器存储
+  assert.ok(slice('function flushKpLastPosition', 900).includes('JSON.stringify(kpLastPositionMemory)'), '落盘的只能是那一个位置对象');
+  assert.equal(/JSON\.stringify\(\s*docs/.test(source), false, '不许 JSON.stringify(docs)');
+  // 自动落点只发生一次；带 focus 进来不落点
+  assert.match(source, /autoLandedRef\.current/, '一次性闸门要在源码里');
+  assert.match(source, /if \(focus !== null && focus !== undefined\) \{\s*setResumePoint\(null\);\s*return;/, 'focus 优先：带 focus 进来不自动落点');
+  // 工具条顶部的胶囊（复用 .sa-btn，只多一条省略号）
+  assert.match(source, /'data-sa-kp-resume': true/, '胶囊要有稳定的定位属性');
+  assert.match(source, /sa-kp-resume-text/, '窄栏靠省略号截断');
+  assert.match(source, /const kpToolbar = h\('div', \{ className: 'sa-card' \},\s*resumeChip,/, '胶囊要挂在工具条最上面');
+  // 写回点就在既有的界面记忆 effect 里（不另开一条写回链）
+  assert.match(source, /writeKpLastPosition\(\{ courseId, selected, view: kpView, filter: kpFilter, detailPath: openPath \}\)/);
+});
+
+/**
+ * 会「提交」的渲染替身：cells / cursor 与 statefulClient 同款，只是 useEffect 记下来，
+ * 由 flush() 在渲染结束后按顺序执行一次（近似 React commit 的副作用阶段）。
+ * 本仓库默认的替身 `useEffect(){}` 什么都不做，所以「挂载时自动落点」这类逻辑没法验；
+ * 这里单独给一份能跑 effect 的，不动既有替身（1243 项基线一个都不改）。
+ */
+function mountClient(options = {}) {
+  const cells = [];
+  const effects = [];
+  let cursor = 0;
+  const base = createFakeReact();
+  const react = {
+    ...base,
+    useState(initial) {
+      const i = cursor++;
+      if (!cells[i]) cells[i] = { value: typeof initial === 'function' ? initial() : initial };
+      return [cells[i].value, (v) => { cells[i].value = typeof v === 'function' ? v(cells[i].value) : v; }];
+    },
+    useRef(v) {
+      const i = cursor++;
+      if (!cells[i]) cells[i] = { current: v };
+      return cells[i];
+    },
+    useCallback(fn) { cursor++; return fn; },
+    useEffect(fn) { effects.push(fn); },
+  };
+  const loaded = loadClient({ ...options, react });
+  return {
+    ...loaded,
+    begin() { cursor = 0; effects.length = 0; },
+    flush() { const run = effects.splice(0, effects.length); for (const fn of run) fn(); },
+    flat(tree) {
+      const out = [];
+      const walk = (n) => {
+        if (Array.isArray(n)) return n.forEach(walk);
+        if (!n || typeof n !== 'object') return;
+        out.push(n);
+        (n.children || []).forEach(walk);
+      };
+      walk(tree);
+      return out;
+    },
+  };
+}
+
+test('知识点页挂载：有存档落在存档节点（视图/学科/筛选一起回到原处）、没存档退到最近学过、带 focus 不落点、胶囊点一下回去', () => {
+  const nodes = [
+    { id: 'k_a', name: '二极管与门', courseId: 'c_digital', chapter: '第3章 门电路' },
+    { id: 'k_b', name: '逻辑代数', courseId: 'c_digital', chapter: '第2章 逻辑代数基础' },
+  ];
+  const docs = {
+    courses: { courses: [{ id: 'c_digital', name: '数字电路' }] },
+    knowledgeNetwork: { nodes },
+    learningBehavior: {
+      nodes: {
+        k_a: { lastLearnedAt: '2026-12-11T12:22:37.501Z' },
+        k_b: { lastLearnedAt: '2026-12-09T08:00:00.000Z' },
+      },
+    },
+  };
+  const makeStore = (seed) => {
+    const store = new Map(seed);
+    return {
+      store,
+      stub: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+        removeItem: (k) => { store.delete(k); },
+      },
+    };
+  };
+  const at3h = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  const storedRecord = {
+    v: 1, at: at3h, courseId: 'c_digital', selected: 'k_a', view: 'list', filter: 'all', detailPath: null,
+  };
+
+  // ① 有存档（等价于「刷新 / 重启后首次进入」）：直接停在存档节点，视图/学科/筛选一起回来
+  const first = mountClient({ localStorage: makeStore([['sa_kp_last_position', JSON.stringify(storedRecord)]]).stub });
+  const lib1 = first.half.DESCRIPTORS.internals;
+  first.begin(); let tree1 = first.flat(lib1.knowledgeTab({ docs })); first.flush();
+  first.begin(); tree1 = first.flat(lib1.knowledgeTab({ docs })); first.flush();
+  assert.equal(lib1.readKnowledgeUi().selected, 'k_a', '刷新后要停在存档的节点');
+  assert.equal(lib1.readKnowledgeUi().view, 'list', '同视图');
+  assert.equal(lib1.readKnowledgeUi().courseId, 'c_digital', '同学科');
+  assert.equal(lib1.readKnowledgeUi().filter, 'all', '同筛选');
+  assert.equal(tree1.some((n) => n.props?.['data-sa-kp-resume'] === true), false, '已经停在那儿了就不显示胶囊');
+
+  // ② 清掉存档：退到 学习行为.json 里 lastLearnedAt 最新的那个（k_a），学科跟着切过去
+  const second = mountClient({ localStorage: makeStore([]).stub });
+  const lib2 = second.half.DESCRIPTORS.internals;
+  second.begin(); second.flat(lib2.knowledgeTab({ docs })); second.flush();
+  second.begin(); second.flat(lib2.knowledgeTab({ docs })); second.flush();
+  assert.equal(lib2.readKnowledgeUi().selected, 'k_a', '没存档就退到最近学过的那个');
+  assert.equal(lib2.readKnowledgeUi().courseId, 'c_digital', '退路也要把学科切过去');
+
+  // ③ 带 focus 进来（助手 / 知识图谱跳转）：去 focus 那个节点，不自动落点、不挂胶囊
+  const third = mountClient({ localStorage: makeStore([['sa_kp_last_position', JSON.stringify(storedRecord)]]).stub });
+  const lib3 = third.half.DESCRIPTORS.internals;
+  third.begin(); let tree3 = third.flat(lib3.knowledgeTab({ docs, focus: { nodeId: 'k_b' } })); third.flush();
+  third.begin(); tree3 = third.flat(lib3.knowledgeTab({ docs, focus: { nodeId: 'k_b' } })); third.flush();
+  assert.equal(lib3.readKnowledgeUi().selected, 'k_b', 'focus 优先：以 focus 为准，不执行自动落点');
+  assert.equal(tree3.some((n) => n.props?.['data-sa-kp-resume'] === true), false, '带 focus 进来不挂「继续上次」');
+
+  // ④ 胶囊：用户走远了才出现，点一下回到上次位置、回到就消失
+  const fourth = mountClient({ localStorage: makeStore([['sa_kp_last_position', JSON.stringify(storedRecord)]]).stub });
+  const lib4 = fourth.half.DESCRIPTORS.internals;
+  lib4.readKnowledgeUi({ selected: 'k_b', view: 'list' }); // 模拟「在页里点去别的节点」
+  fourth.begin(); let tree4 = fourth.flat(lib4.knowledgeTab({ docs })); fourth.flush();
+  const chip = tree4.find((n) => n.props?.['data-sa-kp-resume'] === true);
+  assert.ok(chip, '走远了要出现「继续上次」胶囊');
+  assert.equal(chip.props['aria-label'], '继续上次：第3章 门电路 · 二极管与门 · 3 小时前');
+  chip.props.onClick();
+  fourth.begin(); tree4 = fourth.flat(lib4.knowledgeTab({ docs })); fourth.flush();
+  assert.equal(tree4.some((n) => n.props?.['data-sa-kp-resume'] === true), false, '回到该节点后胶囊消失');
+  assert.ok(tree4.some((n) => n.props?.id === 'sa-kp-selected'), '列表里选中行带 id —— 滚到它就靠这个');
+
+  // ⑤ 不抢用户的导航：落点之后在页里点去别的节点，再渲染几次也不许被拽回原处
+  const fifth = mountClient({ localStorage: makeStore([['sa_kp_last_position', JSON.stringify(storedRecord)]]).stub });
+  const lib5 = fifth.half.DESCRIPTORS.internals;
+  fifth.begin(); let tree5 = fifth.flat(lib5.knowledgeTab({ docs })); fifth.flush();
+  assert.ok(tree5.some((n) => n.props?.id === 'sa-kp-selected'), '进来先落在存档节点上');
+  const otherRow = tree5.find((n) => n.props?.className === 'sa-row'
+    && (n.children || []).some((c) => c !== null && typeof c === 'object' && c.props?.className === 'sa-grow'
+      && String((c.children || [])[0] ?? '').includes('逻辑代数')));
+  assert.ok(otherRow, '列表里要能找到另一个节点');
+  otherRow.children.find((c) => c !== null && typeof c === 'object' && c.props?.className === 'sa-grow').props.onClick();
+  fifth.begin(); tree5 = fifth.flat(lib5.knowledgeTab({ docs })); fifth.flush();
+  fifth.begin(); tree5 = fifth.flat(lib5.knowledgeTab({ docs })); fifth.flush();
+  assert.equal(lib5.readKnowledgeUi().selected, 'k_b', '手动点去别的节点后不许被拽回原处');
+
+  // ⑥ 什么都没有（没存档 + 学习行为里一条记录都没有）：落默认（导图、不选中），不报错不白屏
+  const sixth = mountClient({ localStorage: makeStore([]).stub });
+  const lib6 = sixth.half.DESCRIPTORS.internals;
+  const bareDocs = { courses: docs.courses, knowledgeNetwork: docs.knowledgeNetwork };
+  sixth.begin();
+  let tree6;
+  assert.doesNotThrow(() => { tree6 = sixth.flat(lib6.knowledgeTab({ docs: bareDocs })); }, '两条都没有时不许抛');
+  sixth.flush();
+  sixth.begin(); tree6 = sixth.flat(lib6.knowledgeTab({ docs: bareDocs })); sixth.flush();
+  assert.equal(lib6.readKnowledgeUi().selected, null, '保持现状默认：不选中任何节点');
+  assert.equal(lib6.readKnowledgeUi().view, 'mind', '保持现状默认：导图视图');
+  assert.equal(tree6.some((n) => n.props?.['data-sa-kp-resume'] === true), false, '没有上次位置就不显示胶囊');
+});
+
+

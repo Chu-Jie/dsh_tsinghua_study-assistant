@@ -3282,6 +3282,10 @@ window.__ModuleLoader__.load({
 .sa-pill.soon{color:var(--dsw-alias-state-warn-primary,var(--dsw-alias-label-primary))}
 .sa-pill.later,.sa-pill.unknown{color:var(--dsw-alias-label-secondary)}
 .sa-pill.done{color:var(--dsw-alias-label-secondary)}
+/* 「继续上次」胶囊（2026-12-11 m07152）：形态直接借 .sa-btn，只补一条「窄栏一行到底、放不下就省略」——
+   面板可以被拖到 280px 宽，整串「第3章 门电路 · 二极管与门 · 3 小时前」只能靠省略号收尾，全文在 title 里。 */
+.sa-kp-resume{display:inline-flex;align-items:center;max-width:100%;min-width:0;box-sizing:border-box;min-height:28px;padding:2px 10px;font-size:13px}
+.sa-kp-resume-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 资料页五组四棵树（2026-11-25）：叶子卡片 = 文件名 + 一行详情，右侧「↗」提示点开是打开原件。
    行距比默认 .sa-row 紧一档，一屏能多扫十几份；选中态用品牌色左边条，不做整行填色。 */
 .sa-mat-tree{display:flex;flex-direction:column}
@@ -9597,6 +9601,240 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       return kpUiMemory;
     }
 
+    // ── 知识点页「上次位置」落盘（2026-12-11 m07152，用户原话「打开知识点界面时自动停在上一次学到的位置」）──
+    // 现状：`kpUiMemory` 已经记住停在哪个知识点，但**只在内存里** —— 切页签回来还在原处，刷新 / 重启就回默认。
+    // 这一段只干一件事：把「界面停在哪」这一个事实落到浏览器 localStorage，下一次打开时读回来。
+    // 四条边界（用户 2026-12-11 20:30 四问全选推荐）：
+    //   · 位置是**浏览器级**的（本机这个浏览器），换电脑 / 清缓存就没了，可接受；
+    //   · 和 `学习台/学习行为.json`（学时 / 掌握度，跟数据走）是两件事 —— **不写 JSON、不加接口**；
+    //   · 存坏了一律**整份丢弃**，不部分采用（半残状态「选中一个不存在的节点」比回默认更难查）；
+    //   · localStorage 不可用（无痕 / 被禁 / 一碰就抛）时静默降级成「和现在一样」，不白屏不抛错
+    //     —— 读写都包 try/catch，范式照 `sa_kp_eye_care`。
+    const KP_LAST_POSITION_KEY = 'sa_kp_last_position';
+    const KP_LAST_POSITION_VERSION = 1;
+    // 连点合并窗口：导图里连点三下会连写三次，300ms 内只落一次盘（别每条 render 都 setItem）
+    const KP_LAST_POSITION_DEBOUNCE = 300;
+    // 模块加载时读到的存档（结构已校验、还没按本次真实网络校验 —— 加载时 docs 还没到）与合并用的定时器
+    let kpLastPositionMemory = null;
+    let kpLastPositionTimer = null;
+
+    /** 拿浏览器 localStorage；拿不到（无痕 / 禁用 / 测试桩没有）或一碰就抛就回 null。 */
+    function kpStorage() {
+      try {
+        const store = typeof localStorage !== 'undefined'
+          ? localStorage
+          : (typeof window !== 'undefined' ? window.localStorage : null);
+        return store ?? null;
+      } catch (error) { return null; }
+    }
+
+    /**
+     * 一组 id 的查表集合。**没给 / 空数组一律当「这条不校验」**：
+     * 文档还在路上时网络是空的，拿空网络去裁存档会把好记录整份裁掉。
+     */
+    function kpIdSet(value) {
+      // 别用 `instanceof Set`：测试在 vm 里跑，跨 realm 的 Set 过不了 instanceof，会被误判成「没给」
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)
+        && typeof value.has === 'function' && typeof value.size === 'number') {
+        return value.size > 0 ? new Set([...value].map(String)) : null;
+      }
+      if (!Array.isArray(value)) return null;
+      const ids = value.filter((item) => typeof item === 'string' && item !== '');
+      return ids.length > 0 ? new Set(ids) : null;
+    }
+
+    /**
+     * 校验一条「上次位置」，合法则规范化返回，否则 `null`（整份丢弃）。
+     *
+     * 校验项（少一条都不算）：`v === 1`、`selected` 是非空字符串、`view` 在四种视图里、
+     * `filter` 在筛选白名单里；`options.nodeIds` / `options.courseIds` 给了才额外查
+     * 「这个节点 / 这个学科还在不在」（打开知识点页时拿真实网络查，专抓幽灵 id）。
+     */
+    function normalizeKpLastPosition(raw, options = {}) {
+      try {
+        let value = raw;
+        if (typeof value === 'string') {
+          if (value.trim() === '') return null;
+          try { value = JSON.parse(value); } catch (error) { return null; } // 坏 JSON：整份丢
+        }
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+        if (Number(value.v) !== KP_LAST_POSITION_VERSION) return null;
+        if (typeof value.selected !== 'string' || value.selected.trim() === '') return null;
+        const selected = value.selected.trim();
+        const nodeIds = kpIdSet(options.nodeIds);
+        if (nodeIds !== null && !nodeIds.has(selected)) return null;
+        const courseId = typeof value.courseId === 'string' ? value.courseId.trim() : '';
+        const courseIds = kpIdSet(options.courseIds);
+        if (courseIds !== null && courseId !== '' && !courseIds.has(courseId)) return null;
+        if (!KP_UI_VIEWS.includes(value.view)) return null;
+        if (!KP_UI_FILTERS.includes(value.filter)) return null;
+        // at 只用来算「多久前」；解析不出来就不显示时间部分，胶囊仍然显示名字
+        const at = typeof value.at === 'string' && Number.isFinite(Date.parse(value.at)) ? value.at : '';
+        const detailPath = typeof value.detailPath === 'string' && value.detailPath !== '' ? value.detailPath : null;
+        return { v: KP_LAST_POSITION_VERSION, at, courseId, selected, view: value.view, filter: value.filter, detailPath };
+      } catch (error) { return null; }
+    }
+
+    /** 读存档：读不出来 / 坏数据 / localStorage 抛错 ⇒ `null`（当没有，落默认）。 */
+    function readKpLastPosition() {
+      try {
+        const store = kpStorage();
+        if (store === null) return null;
+        return normalizeKpLastPosition(store.getItem(KP_LAST_POSITION_KEY));
+      } catch (error) { return null; }
+    }
+
+    /** 真落盘（合并窗口结束时调）。写失败静默 —— 无痕模式下功能降级为现状，不影响本次会话。 */
+    function flushKpLastPosition() {
+      try {
+        const store = kpStorage();
+        if (store === null || kpLastPositionMemory === null) return false;
+        // 只写这一个对象、只写这六个键；不存 docs、不存 base64、不存正文
+        store.setItem(KP_LAST_POSITION_KEY, JSON.stringify(kpLastPositionMemory));
+        return true;
+      } catch (error) { return false; }
+    }
+
+    /**
+     * 写存档：只有 `selected` 非空才算「停在某个知识点」，否则什么都不写（关掉详情不擦掉位置）。
+     * `at` 一律盖成本刻（ISO）—— 胶囊的「多久前」按它算；300ms 内连点合并成一次；异常全吞。
+     */
+    function writeKpLastPosition(position) {
+      try {
+        if (position === null || typeof position !== 'object' || Array.isArray(position)) return null;
+        const record = normalizeKpLastPosition({
+          ...position,
+          v: KP_LAST_POSITION_VERSION,
+          at: new Date().toISOString(),
+        });
+        if (record === null) return null;
+        kpLastPositionMemory = record;
+        if (typeof setTimeout !== 'function') { flushKpLastPosition(); return record; }
+        if (kpLastPositionTimer !== null && typeof clearTimeout === 'function') clearTimeout(kpLastPositionTimer);
+        kpLastPositionTimer = setTimeout(() => {
+          kpLastPositionTimer = null;
+          flushKpLastPosition();
+        }, KP_LAST_POSITION_DEBOUNCE);
+        return record;
+      } catch (error) { return null; }
+    }
+
+    /**
+     * 退路（2026-12-11）：没有存档时，取 `学习行为.json` 的 `nodes[id].lastLearnedAt` 最新、
+     * 且**节点还在网络里**（幽灵 id 不算）的那个。时间相同的取先出现的那个（Object 键序稳定，结果可复现）；
+     * 空表 / 全幽灵 ⇒ `null`（调用方什么都不做，保持现状默认）。
+     */
+    function pickResumeNode(behaviorNodes, nodeById) {
+      try {
+        const points = behaviorNodes !== null && typeof behaviorNodes === 'object' && !Array.isArray(behaviorNodes)
+          ? behaviorNodes
+          : {};
+        const lookup = (id) => {
+          if (Array.isArray(nodeById)) {
+            return nodeById.find((item) => item !== null && item !== undefined && String(item.id ?? '') === id) ?? null;
+          }
+          if (nodeById !== null && typeof nodeById === 'object') {
+            // Map 也按「有 get」认（`instanceof Map` 跨 realm 不成立，测试里就是这么踩空的）
+            if (typeof nodeById.get === 'function') return nodeById.get(id) ?? null;
+            return Object.prototype.hasOwnProperty.call(nodeById, id) ? (nodeById[id] ?? null) : null;
+          }
+          return null;
+        };
+        let best = null;
+        for (const id of Object.keys(points)) {
+          const point = points[id];
+          const at = typeof point?.lastLearnedAt === 'string' ? point.lastLearnedAt.trim() : '';
+          const ms = at === '' ? NaN : Date.parse(at);
+          if (!Number.isFinite(ms)) continue;
+          const node = lookup(id);
+          if (node === null) continue;
+          if (best === null || ms > best.ms) best = { id, node, at, ms };
+        }
+        return best;
+      } catch (error) { return null; }
+    }
+
+    /**
+     * 「多久前」文案：<10 分钟「刚刚」/ <1 小时「N 分钟前」/ <24 小时「N 小时前」/ 否则「N 天前」。
+     * 解析不出来 ⇒ 空串（胶囊仍显示章节 + 名字，只是不带时间）。
+     */
+    function formatLastSeen(at, now = Date.now()) {
+      const ms = typeof at === 'string' && at !== '' ? Date.parse(at) : NaN;
+      if (!Number.isFinite(ms)) return '';
+      const base = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      const delta = Math.max(0, base - ms);
+      if (delta < 10 * 60 * 1000) return '刚刚';
+      if (delta < 60 * 60 * 1000) return `${Math.floor(delta / (60 * 1000))} 分钟前`;
+      if (delta < 24 * 60 * 60 * 1000) return `${Math.floor(delta / (60 * 60 * 1000))} 小时前`;
+      return `${Math.floor(delta / (24 * 60 * 60 * 1000))} 天前`;
+    }
+
+    /**
+     * 模块加载时把存档灌成界面记忆的**初值**（只跑一次）。
+     * 水合顺序按卡片定的：`KP_UI_DEFAULTS` ← localStorage ← 本次会话内存 —— 这里只管中间那段；
+     * 会话内存已经在用的键不会被覆盖（加载时 memory 还是空默认），`readKnowledgeUi` 的签名与调用点一个字不改。
+     */
+    function hydrateKpUiFromLastPosition() {
+      try {
+        const saved = readKpLastPosition();
+        kpLastPositionMemory = saved;
+        if (saved === null) return null;
+        readKnowledgeUi({
+          courseId: saved.courseId,
+          selected: saved.selected,
+          view: saved.view,
+          filter: saved.filter,
+          detailPath: saved.detailPath,
+        });
+        return saved;
+      } catch (error) { return null; }
+    }
+    hydrateKpUiFromLastPosition();
+
+    /**
+     * 打开知识点页时按**本次真实网络**再校验一次存档（模块加载时 docs 还没到，只能查结构）。
+     * 节点 / 学科都还在 ⇒ 用；不在了 ⇒ 整份丢弃，并把由它灌进去的界面记忆一并复位（宁可回默认，不留半残选中）。
+     */
+    function guardKpLastPositionRestore(netNodes, courses) {
+      const record = kpLastPositionMemory;
+      if (record === null) return null;
+      try {
+        const checked = normalizeKpLastPosition(record, {
+          nodeIds: objectList(netNodes).map((item) => item?.id),
+          courseIds: objectList(courses).map((item) => item?.id),
+        });
+        if (checked !== null) {
+          kpLastPositionMemory = checked;
+          return checked;
+        }
+      } catch (error) { /* 校验自己出错也按坏数据走 */ }
+      kpLastPositionMemory = null;
+      if (kpUiMemory.selected === record.selected) resetKnowledgeUi();
+      return null;
+    }
+
+    /**
+     * 在知识树里找某个知识点，返回「从根到它」的分支 key（树 / 导图按这条路径展开）。
+     * 找不到 ⇒ 空数组（树还没建好、节点被筛掉都走这条，调用方当「没什么可展开」）。
+     */
+    function knowledgeNodeBranchKeys(tree, nodeId) {
+      const want = `node:${nodeId === null || nodeId === undefined ? '' : nodeId}`;
+      if (want === 'node:') return [];
+      const path = [];
+      const walk = (rows) => {
+        for (const row of Array.isArray(rows) ? rows : []) {
+          if (row === null || typeof row !== 'object') continue;
+          if (row.key === want) return true;
+          if (row.kind === 'node') continue;
+          path.push(row.key);
+          if (walk(row.children)) return true;
+          path.pop();
+        }
+        return false;
+      };
+      return walk(tree) ? [...path] : [];
+    }
+
     // ── 资料页界面记忆（2026-10-24 傍晚）──────────────────────────────
     // 以前资料页切走再回来会重置（看的是资料还是题目、筛了哪门课、「看内容」打开哪份文件全丢）。
     // 加了「返回上一页」以后这些必须记住、也必须能被写回去，所以一并搬进模块内存。
@@ -12496,6 +12734,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const questions = objectList(docs.questions?.questions);
 
       // 界面记忆：上排这几个 state 的初值都从模块内存里恢复（切页签回来还在原处）
+      // 2026-12-11 m07152：「上次位置」的存档先按本次真实网络校验（幽灵节点整份丢弃），再让下面的初值吃到它。
+      // 用 useMemo([]) 钉住「每次挂载只校验一次」—— 1441 个节点建两份 id 表，不该跟着搜索框的每次按键重算。
+      const kpLastPosition = useMemo(() => guardKpLastPositionRestore(netNodes, courses), []);
       const restoredUi = readKnowledgeUi();
       const treeCourses = knowledgeTreeCourses(netNodes, docs.knowledgeOutline, courses);
       const selectedCourse = netNodes.find(item => item.id === restoredUi.selected)?.courseId;
@@ -12504,9 +12745,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const subjectTreesRef = useRef(restoredUi.subjectTrees || {});
       const [, redrawTree] = useState(0);
       const savedTree = subjectTreeState(subjectTreesRef.current, treeCourseId);
-      const updateSubjectTree = (patch, redraw = true) => {
-        subjectTreesRef.current = patchSubjectTree(subjectTreesRef.current, treeCourseId, patch);
-        readKnowledgeUi({ subjectTrees: subjectTreesRef.current, treeCourseId });
+      const updateSubjectTree = (patch, redraw = true, course = treeCourseId) => {
+        subjectTreesRef.current = patchSubjectTree(subjectTreesRef.current, course, patch);
+        readKnowledgeUi({ subjectTrees: subjectTreesRef.current, treeCourseId: course });
         if (redraw) redrawTree(value => value + 1);
       };
       const [courseId, setCourseId] = useState(restoredUi.courseId);
@@ -13076,6 +13317,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       // 把界面状态记回模块内存（下次切回本页签时恢复）；只记显示状态，不记接口结果
       useEffect(() => {
         readKnowledgeUi({ courseId, query: kpQuery, filter: kpFilter, view: kpView, selected, openTree, mindOpen, masteryLevels: kpMastery, detailPath: openPath, treeCourseId, subjectTrees: subjectTreesRef.current, readScale });
+        // 2026-12-11 m07152：同一次快照顺手落到 localStorage（键 sa_kp_last_position，300ms 合并、异常全吞）。
+        // selected 为空时 writeKpLastPosition 自己什么都不写 —— 关掉详情不该把「停在哪」擦掉。
+        writeKpLastPosition({ courseId, selected, view: kpView, filter: kpFilter, detailPath: openPath });
       }, [courseId, kpQuery, kpFilter, kpView, selected, openTree, mindOpen, kpMastery, openPath, treeCourseId, readScale]);
 
       // 打开知识点详情 → 记一次学习行为（v2-B 卡，2026-11-20）。
@@ -13577,6 +13821,112 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         target.scrollIntoView({ block: kpView === 'graph' ? 'start' : 'center', behavior: reduced ? 'auto' : 'smooth' });
       }, [selected, kpView, kpFilter, isTreeView]);
+
+      // ── 「上次位置」：打开知识点页时自动落回上次离开的节点（2026-12-11 m07152）────────────────
+      // 只落一次（autoLandedRef 闸门）：用户在页内自己点去别处以后绝不再拽回来；
+      // 带 `focus`（助手 / 知识图谱带过来的跳转）进来时以 focus 为准，不落点、也不挂「继续上次」。
+      const autoLandedRef = useRef(false);
+      const scrollToRef = useRef(null);
+      // 胶囊的数据源：挂载时定格成「上次位置」。用户走远了才显示，点一下回去、回到就自己消失（不啰嗦）。
+      const [resumePoint, setResumePoint] = useState(
+        () => (focus === null || focus === undefined ? kpLastPosition : null));
+
+      /**
+       * 跳到某个知识点（自动落点 / 「继续上次」胶囊共用）：选中 + 对齐学科和视图 + 把树/导图展开到它 + 排队滚过去。
+       * 用户自己点节点不走这里（那条路还是原来的 setSelected，手感一点不改）。
+       * 返回 false ＝ 这个 id 在本次网络里没有，调用方当没这回事。
+       */
+      const landOnKpNode = (nodeId, record = null) => {
+        const node = netNodes.find((item) => item.id === nodeId);
+        if (node === null || node === undefined) return false;
+        const courseIdOfNode = String(node.courseId ?? '').trim();
+        const course = courseIdOfNode || '__none__';
+        setSelected(nodeId);
+        setTreeCourseId(course);
+        setCourseId(courseIdOfNode);
+        // 搜索词 / 掌握度档留在身上会把刚落到的节点筛没 —— 落点的意思是「跳到这个点」
+        setKpQuery('');
+        setKpMastery([]);
+        if (record !== null && record !== undefined) {
+          if (KP_UI_FILTERS.includes(record.filter)) setKpFilter(record.filter);
+          // initialView（调用方指定的视图）比存档优先，别把「从今日页点过来」的视图抢掉
+          if (KP_UI_VIEWS.includes(record.view) && initialView === null) setKpView(record.view);
+        }
+        // 树和导图默认只展开到「章」：不把这一个点的路径展开，选中的点根本没渲染 —— 等于停在一个看不见的地方
+        try {
+          const rows = netNodes.filter((item) => (String(item?.courseId ?? '').trim() || '__none__') === course);
+          const landTree = buildOutlineTree(docs.knowledgeOutline ?? {}, rows, {
+            course: (id) => courses.find((item) => item.id === id)?.name,
+          }).filter((entry) => entry.key === `course:${course}`);
+          const branchKeys = knowledgeNodeBranchKeys(landTree, nodeId).filter((key) => !key.startsWith('course:'));
+          if (branchKeys.length > 0) {
+            const current = subjectTreeState(subjectTreesRef.current, course);
+            updateSubjectTree({
+              openTree: [...new Set([...current.openTree, ...branchKeys])],
+              mindOpen: [...new Set([...current.mindOpen, ...branchKeys.map((key) => `mind:${key}`)])],
+            }, true, course);
+          }
+        } catch (error) { /* 展开失败不影响选中：顶多是少展开一层 */ }
+        scrollToRef.current = nodeId;
+        return true;
+      };
+
+      useEffect(() => {
+        if (autoLandedRef.current) return;
+        autoLandedRef.current = true;
+        // focus 优先：带 focus 进来就去 focus 那个节点（那个 effect 在下面），这里什么都不做
+        if (focus !== null && focus !== undefined) {
+          setResumePoint(null);
+          return;
+        }
+        if (kpLastPosition !== null) {
+          if (landOnKpNode(kpLastPosition.selected, kpLastPosition)) setResumePoint(kpLastPosition);
+          return;
+        }
+        // 退路：没有存档时挑 `学习行为.json` 里 lastLearnedAt 最新的那个；两者都没有就什么都不做（保持现状默认）
+        const recent = pickResumeNode(docs.learningBehavior?.nodes, netNodes);
+        if (recent === null) return;
+        const record = {
+          v: KP_LAST_POSITION_VERSION,
+          at: recent.at,
+          courseId: String(recent.node.courseId ?? '').trim(),
+          selected: String(recent.node.id),
+          view: kpView,
+          filter: kpFilter,
+          detailPath: null,
+        };
+        if (landOnKpNode(record.selected, record)) setResumePoint(record);
+      }, []);
+
+      // 落点 / 「继续上次」跳回之后把节点滚进视野。树和导图这两栏原来只在选中时重置右侧正文、不滚，
+      // 这里补一次；只有排队过一次跳转才动作（平时点节点还是原来的手感）。没有依赖数组：
+      // 导图要等展开后的那次 render 才画得出这个点，所以每轮都看一眼，滚到就把排队清掉。
+      useEffect(() => {
+        const want = scrollToRef.current;
+        if (want === null) return;
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+          scrollToRef.current = null;
+          return;
+        }
+        const row = document.getElementById('sa-kp-selected');
+        if (row !== null && typeof row.scrollIntoView === 'function') {
+          scrollToRef.current = null;
+          const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          row.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+          return;
+        }
+        if (kpView !== 'mind') return;
+        const item = (mind.nodes ?? []).find((one) => one.id === want);
+        const box = mindViewportRef.current;
+        if (item === null || item === undefined || box === null || box === undefined || typeof box.scrollTo !== 'function') return;
+        scrollToRef.current = null;
+        box.scrollTo({
+          left: Math.max(0, item.x - 60),
+          top: Math.max(0, item.y - (Number(box.clientHeight) || 0) / 2),
+          behavior: 'smooth',
+        });
+      });
 
       /**
        * 树分支上的「＋」：把这一层的课程/章/节/小节塞进加节点表单。
@@ -14270,7 +14620,33 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         ? kpMastery.filter((item) => item !== level)
         : [...kpMastery, level].sort((left, right) => left - right));
 
+      // 「继续上次」胶囊（2026-12-11 m07152）：只有「有上次位置」且当前**不在**那儿时才出现，
+      // 一条胶囊就能回去；回到该节点后它自己消失（不占地方、不啰嗦）。窄栏靠 CSS 省略号截断。
+      const resumeChip = (() => {
+        const point = resumePoint;
+        if (point === null || point === undefined || point.selected === selected) return null;
+        const node = netNodes.find((item) => item.id === point.selected);
+        if (node === null || node === undefined) return null;
+        const name = String(node.name ?? '').trim() || '(未命名)';
+        const chapter = String(node.chapter ?? '').trim();
+        const seen = formatLastSeen(point.at);
+        const where = chapter === '' ? name : `${chapter} · ${name}`;
+        const label = `继续上次：${where}${seen === '' ? '' : ` · ${seen}`}`;
+        return h('div', { className: 'sa-dock', style: { flexWrap: 'wrap', marginBottom: 6 } },
+          h('button', {
+            type: 'button',
+            className: 'sa-btn sa-kp-resume',
+            'data-sa-kp-resume': true,
+            title: `回到上次离开的知识点：${where}${seen === '' ? '' : `（${seen}）`}`,
+            'aria-label': label,
+            // 点胶囊只做「选中 + 滚过去」：视图保持用户现在的，筛选回到「全部」免得这个点被筛没
+            onClick: () => { landOnKpNode(point.selected, { view: kpView, filter: 'all' }); },
+          },
+          h('span', { className: 'sa-kp-resume-text' }, label)));
+      })();
+
       const kpToolbar = h('div', { className: 'sa-card' },
+        resumeChip,
         h('div', { className: 'sa-dock', style: { flexWrap: 'wrap' } },
           h('label', { className: 'sa-dock', style: { gap: 8 } },
             h('span', null, isTreeView ? '选择学科' : '课程'),
@@ -18987,6 +19363,17 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // 页签界面记忆（2026-10-22 凌晨）：切页签回来时恢复展开/搜索/选中，坏值夹回默认
         readKnowledgeUi,
         resetKnowledgeUi,
+        // 「上次位置」落盘（2026-12-11 m07152）：键名是浏览器 localStorage（sa_kp_last_position），
+        // 纯函数与源码级断言都从这里拿；测试用 write → flush → read 验「坏数据整份丢弃、写失败静默」。
+        readKpLastPosition,
+        writeKpLastPosition,
+        flushKpLastPosition,
+        normalizeKpLastPosition,
+        pickResumeNode,
+        formatLastSeen,
+        knowledgeNodeBranchKeys,
+        KP_LAST_POSITION_KEY,
+        KP_LAST_POSITION_DEBOUNCE,
         // 资料页界面记忆 + 返回/前进（2026-10-24 傍晚）：用户报「没有上一页、点进去回不来」
         readMaterialsUi,
         resetMaterialsUi,
