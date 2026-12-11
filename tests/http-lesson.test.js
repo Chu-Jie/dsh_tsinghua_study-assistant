@@ -308,7 +308,7 @@ test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（�
     assert.equal(result.lesson.diagnose.items.length, 3);
     assert.equal(result.lesson.variants.items.length, 2);
     assert.equal(result.lesson.nodeId, 'k_demo');
-    assert.equal(result.lesson.schemaVersion, 4);
+    assert.equal(result.lesson.schemaVersion, 5);
     assert.equal(result.planAttempts, 1, '方案一次就过');
     assert.equal(result.attempts, 2, '方案 1 次 + 诊断课 1 次');
     assert.equal(server.calls.length, 2, '头一次必须真的打两次模型（诊断方案 + 诊断课）');
@@ -318,8 +318,8 @@ test('POST /lesson/build：两段式生成 → 写 授课缓存/k_demo.json（�
     const file = await readJsonFile(CACHE_FILE(server.dir));
     assert.equal(file.lesson.branches.length, 3, '缓存里存的是完整课');
     assert.equal(file.lesson.plan.branchPlan[0].tag, '定义', '缓存里也要带方案');
-    assert.equal(file.schemaVersion, 4);
-    assert.equal(file.lesson.fingerprint, `4|${server.point.generatedAt}|${server.point.explain.length}`);
+    assert.equal(file.schemaVersion, 5);
+    assert.equal(file.lesson.fingerprint, `5|${server.point.generatedAt}|${server.point.explain.length}`);
 
     const again = await fetch(`${server.baseUrl}/lesson/get?node=k_demo`);
     const cached = await again.json();
@@ -890,5 +890,87 @@ test('callMagpieLong：node:http 直连能出文；503 / 超时 / 非 JSON 都�
     assert.ok(Date.now() - started < 2000);
   } finally {
     await new Promise((resolve) => stub.close(resolve));
+  }
+});
+
+/** v5 风格锚：两道同章真题（挂在另一个知识点名下，所以不会进本点的「候选真题」）。 */
+function makeStyleQuestions() {
+  return [
+    {
+      id: 'q_vec_1',
+      courseId: 'c_ds',
+      homeworkSeq: 2,
+      no: '2.4',
+      kind: 'homework',
+      prompt: '设 a=(1,2,3)、b=(0,1,2)，求 a·b 与 a×b。',
+      answer: 'a·b=8',
+      steps: ['把两组坐标写成列向量', '按内积定义逐项相乘再相加'],
+      knowledgeNames: ['向量运算'],
+    },
+    {
+      id: 'q_vec_2',
+      courseId: 'c_ds',
+      homeworkSeq: 3,
+      no: '3.1',
+      kind: 'homework',
+      prompt: '证明向量组线性无关的充要条件。',
+      answer: '秩等于个数',
+      steps: ['写成矩阵', '看秩'],
+      knowledgeNames: ['向量运算'],
+    },
+  ];
+}
+
+test('POST /lesson/build：注入同章真题 → 发给模型的消息里出现「# 同章真题」与题干片段（v5 风格锚）', async () => {
+  const nodes = [makeNode(), makeNode({ id: 'k_vec', name: '向量运算', chapter: '第2章 向量' })];
+  const server = await startServer({ nodes });
+  try {
+    await server.store.writeDocument('questions', {
+      version: DOC_VERSION,
+      questions: makeStyleQuestions(),
+      updatedAt: null,
+    });
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(result.lesson.schemaVersion, 5);
+
+    // 本点（向量的秩）自己没有真题 —— 候选真题段照旧是空；同章真题段要有内容
+    assert.equal(server.calls.length, 2, '方案 + 诊断课各一次');
+    const planUser = server.calls[0].messages[1].content;
+    assert.match(planUser, /# 同章真题（风格锚/, '方案阶段的材料要有同章真题段');
+    assert.match(planUser, /第 2 次作业 第 2\.4 题/, '要带作业序号与题号');
+    assert.match(planUser, /设 a=\(1,2,3\)/, '题干片段必须真的进 prompt');
+    assert.equal(planUser.includes('本点附近没有可参考的真题'), false, '有样例时不许再写「没有可参考的真题」');
+
+    const lessonUser = server.calls[1].messages[1].content;
+    assert.match(lessonUser, /# 同章真题/, '诊断课阶段也要带风格锚（两段共用材料）');
+    assert.match(lessonUser, /证明向量组线性无关的充要条件/, '第二道锚也要进 prompt');
+    assert.match(server.calls[1].messages[0].content, /不许照抄锚里的题干/, 'system 里要有「不许照抄」的硬规则');
+    assert.equal(result.lesson.diagnose.items.every((item) => item.stemSource === 'generated'), true, '锚不等于本点真题，仍全标 generated');
+  } finally {
+    await server.close();
+  }
+});
+
+test('POST /lesson/build：注入 0 条真题 → 写明「本点附近没有可参考的真题」，stemSource 仍全为 generated', async () => {
+  const server = await startServer();
+  try {
+    const response = await jsonPost(`${server.baseUrl}/lesson/build`, { node: 'k_demo' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+
+    const planUser = server.calls[0].messages[1].content;
+    assert.match(planUser, /# 同章真题/, '段标题照旧在（只是内容为空）');
+    assert.match(planUser, /本点附近没有可参考的真题，按教材口径出题/);
+    assert.equal(planUser.includes('第 2.4 题'), false, '没有样例时不许凭空出现题号');
+
+    assert.equal(result.lesson.diagnose.items.length, 3);
+    assert.equal(result.lesson.diagnose.items.every((item) => item.stemSource === 'generated'), true, '没有候选真题就只能标 generated');
+    assert.equal(result.lesson.variants.items.every((item) => item.stemSource === 'generated'), true);
+  } finally {
+    await server.close();
   }
 });

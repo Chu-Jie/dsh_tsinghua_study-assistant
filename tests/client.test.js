@@ -60,6 +60,16 @@ function createFakeReact() {
         this.props = props ?? {};
         this.state = {};
       }
+
+      /**
+       * 2026-12-08（崩溃兜底卡）：错误边界的「重试」靠 setState 清失败态，替身得给最小实现。
+       * 真实 React 是排队重画；这里同步合并，重画仍由 createFakeServer 逐次调用 render() 完成
+       * —— 用例因此不需要 jsdom，也碰不到 hooks 的时序问题。
+       */
+      setState(update) {
+        const patch = typeof update === 'function' ? update(this.state ?? {}) : update;
+        this.state = { ...(this.state ?? {}), ...(patch ?? {}) };
+      }
     },
   };
   return React;
@@ -154,6 +164,10 @@ function loadClient(options = {}) {
       status: 200,
       json: async () => ({ ok: true, dataDir: '测试目录', healthy: true, files: [], docs: {}, hashes: {}, problems: [] }),
     })),
+    // 2026-12-08（崩溃兜底卡）：剪贴板路径要给测试一个能注入的 `navigator`。
+    // 键必须存在（值为 undefined 也行），否则 bundle 里的 `navigator?.clipboard`
+    // 会撞 ReferenceError（可选链不保护未声明的标识符），复制用例就没法断言走的是哪条路。
+    navigator: options.navigator,
   };
   context.window.__ModuleLoader__ = {
     load(registration) {
@@ -570,6 +584,142 @@ test('main 条目必须自带错误边界：渲染崩溃时把原因画出来，
 
   assert.ok(html.includes('面板渲染失败'), `崩溃原因必须出现在画面上，实际输出：${html.slice(0, 300)}`);
   assert.ok(html.includes('模拟面板内部崩溃'), '必须带上原始错误信息，便于无 DevTools 时定位');
+});
+
+// ---------------------------------------------------------------------------
+// 崩溃兜底（2026-12-08 卡「面板错误边界加重试」）：崩溃页要有两条自救路。
+// 边界与复制 helper 由 DESCRIPTORS.internals 交出（panelBoundary / copyErrorText），
+// 所以这些用例不需要 jsdom，也不会去重启宿主。
+// ---------------------------------------------------------------------------
+
+/** 把元素树摊平成列表，便于按文案找按钮（只要元素本身，不要文本节点）。 */
+function flattenElements(node) {
+  const out = [];
+  const walk = (child) => {
+    if (Array.isArray(child)) { child.forEach(walk); return; }
+    if (child === null || child === undefined || typeof child !== 'object') return;
+    out.push(child);
+    (child.children ?? []).forEach(walk);
+  };
+  walk(node);
+  return out;
+}
+
+/** 按按钮文案取到那个按钮元素；找不到就返回 undefined。 */
+function findButton(tree, label) {
+  return flattenElements(tree).find((el) => el.type === 'button' && el.children.includes(label));
+}
+
+/** 正常面板的替身子树：重试后要看到它，用来证明「真的重挂回来了」。 */
+const HEALTHY_PANEL = { __el: true, type: 'div', props: { className: 'sa-root' }, children: ['正常面板内容'] };
+
+test('client.js：崩溃页同时给出「重试」与「复制错误信息」，并说明这不是用户操作问题', () => {
+  const { half } = loadClient();
+  const PanelBoundary = half.DESCRIPTORS.internals.panelBoundary;
+  const { renderToStaticMarkup } = createFakeServer();
+
+  function Boom() { throw new Error('模拟子树崩了'); }
+
+  const html = renderToStaticMarkup({
+    __el: true,
+    type: PanelBoundary,
+    props: { onFailure: () => {} },
+    children: [{ __el: true, type: Boom, props: {}, children: [] }],
+  });
+
+  assert.ok(html.includes('面板渲染失败'), '崩溃页标题要在');
+  assert.ok(html.includes('重试'), '崩溃页必须有「重试」按钮');
+  assert.ok(html.includes('复制错误信息'), '崩溃页必须有「复制错误信息」按钮');
+  assert.ok(html.includes('这不是你的操作问题'), '崩溃页要先把「不是你的操作问题」说清，用户才敢点');
+  assert.ok(html.includes('模拟子树崩了'), '原始错误原文仍要留在页面上，便于无 DevTools 时定位');
+});
+
+test('client.js：点「重试」清掉失败态，并以新 key 重挂子树（回到正常面板）', () => {
+  const { half } = loadClient();
+  const PanelBoundary = half.DESCRIPTORS.internals.panelBoundary;
+  const { renderToStaticMarkup } = createFakeServer();
+
+  const instance = new PanelBoundary({ onFailure: () => {}, children: [HEALTHY_PANEL] });
+  // 复刻「子树抛错 → getDerivedStateFromError」之后的状态
+  instance.state = { ...instance.state, ...PanelBoundary.getDerivedStateFromError(new Error('第一次崩')) };
+
+  const failedTree = instance.render();
+  assert.ok(renderToStaticMarkup(failedTree).includes('面板渲染失败'), '先得真的停在错误页');
+
+  const retry = findButton(failedTree, '重试');
+  assert.ok(retry !== undefined, '错误页上要有可点的「重试」按钮');
+  retry.props.onClick();
+
+  assert.equal(instance.state.failure, null, '重试必须清掉失败态');
+  assert.equal(instance.state.attempt, 1, '重试必须把 attempt 加一');
+
+  const recoveredTree = instance.render();
+  const html = renderToStaticMarkup(recoveredTree);
+  assert.ok(!html.includes('面板渲染失败'), '重试后不能还停在错误页');
+  assert.ok(html.includes('正常面板内容'), '重试后子树要正常渲染');
+  assert.equal(recoveredTree.props.key, 'attempt-1', '子树必须换新 key，才会真重挂而不是复用坏掉的旧树');
+});
+
+test('client.js：连崩两次仍能重试（attempt 递增、不残留旧 failure）', () => {
+  const { half } = loadClient();
+  const PanelBoundary = half.DESCRIPTORS.internals.panelBoundary;
+  const { renderToStaticMarkup } = createFakeServer();
+
+  const instance = new PanelBoundary({ children: [HEALTHY_PANEL] });
+  instance.state = { ...instance.state, ...PanelBoundary.getDerivedStateFromError(new Error('崩 1')) };
+  findButton(instance.render(), '重试').props.onClick();
+  assert.equal(instance.state.attempt, 1, '第一次重试后 attempt 应为 1');
+
+  // 第二次崩：真 React 里子树重挂后再抛，走的还是同一条 getDerivedStateFromError
+  instance.state = { ...instance.state, ...PanelBoundary.getDerivedStateFromError(new Error('崩 2')) };
+  const secondTree = instance.render();
+  const secondHtml = renderToStaticMarkup(secondTree);
+  assert.ok(secondHtml.includes('崩 2'), '第二次崩溃要显示新的原文，不能残留旧 failure');
+  assert.ok(!secondHtml.includes('崩 1'), '旧 failure 必须已被覆盖');
+  assert.ok(secondHtml.includes('已重试 1 次'), '要让用户看到已经重试过几次');
+
+  const retryAgain = findButton(secondTree, '重试');
+  assert.ok(retryAgain !== undefined, '第二次崩溃后「重试」仍要在');
+  retryAgain.props.onClick();
+  assert.equal(instance.state.failure, null, '第二次重试同样要清掉失败态');
+  assert.equal(instance.state.attempt, 2, '第二次重试后 attempt 应递增到 2');
+  assert.equal(instance.render().props.key, 'attempt-2', '第二次重试要换到新的 key');
+});
+
+test('client.js：复制错误信息走剪贴板，按钮临时变「已复制」', async () => {
+  const captured = [];
+  const loaded = loadClient({
+    navigator: { clipboard: { writeText: (text) => { captured.push(text); return Promise.resolve(); } } },
+  });
+  const PanelBoundary = loaded.half.DESCRIPTORS.internals.panelBoundary;
+  const { renderToStaticMarkup } = createFakeServer();
+
+  const instance = new PanelBoundary({ children: [] });
+  instance.state = { ...instance.state, failure: new Error('复制用的崩溃') };
+  await instance.onCopy();
+
+  assert.equal(captured.length, 1, '有剪贴板时必须写进去一次');
+  assert.ok(captured[0].includes('复制用的崩溃'), '写进剪贴板的必须是失败详情，不是标题');
+  assert.ok(renderToStaticMarkup(instance.render()).includes('已复制'), '复制成功后按钮文案要临时变「已复制」');
+  // 1.5 秒后要把文案改回去 —— 卸载时先清定时器，免得拖住测试进程
+  instance.componentWillUnmount();
+});
+
+test('client.js：剪贴板整条不可用时退 prompt，且不把按钮谎报成「已复制」', async () => {
+  const prompted = [];
+  const loaded = loadClient({ navigator: {} });
+  loaded.window.prompt = (title, text) => { prompted.push([title, text]); return null; };
+  const PanelBoundary = loaded.half.DESCRIPTORS.internals.panelBoundary;
+  const { renderToStaticMarkup } = createFakeServer();
+
+  const instance = new PanelBoundary({ children: [] });
+  instance.state = { ...instance.state, failure: new Error('兜底用的崩溃') };
+  await assert.doesNotReject(instance.onCopy(), '复制失败也只是走兜底，不得抛');
+
+  assert.equal(prompted.length, 1, '剪贴板不可用时要退到 prompt');
+  assert.ok(prompted[0][1].includes('兜底用的崩溃'), 'prompt 里带的必须是完整错误原文');
+  assert.ok(!renderToStaticMarkup(instance.render()).includes('已复制'), 'prompt 只是把原文摊给用户，不能标成「已复制」');
+  instance.componentWillUnmount();
 });
 
 test('面板根元素必须带 data-sa-panel 标记，且 .sa-root 必须有层级声明', { skip: isPhase1 ? '第 1 阶段空骨架，无主面板组件' : false }, () => {
@@ -5015,4 +5165,103 @@ test('聊天：会话浮层里的相对时间只吃字符串，坏值一律空�
   assert.equal(rel('2026-12-02T09:00:00+08:00'), '昨天');
   assert.equal(rel('2026-11-25T09:00:00+08:00'), '8 天前');
   assert.equal(rel('2026-01-05T09:00:00+08:00'), '2026-01-05', '超过 30 天给日期');
+});
+
+// ---------------------------------------------------------------------------
+// 配图内联与图号重编（2026-12-11 任务卡）
+//
+// 背景：详解正文原来是「先把 explain 全渲完，再把 figures 整坨追加在最后」，
+// 用户 m13582 的截图里，两张图挂在「七、一句话小结」之后，读到讲电路结构、讲真值对照
+// 的那几段时根本看不到图。本组用例钉住三件事：图要跟着讲它的那一段、图号每点从 1 重数、
+// 没锚点的图兜底但一张不丢。
+// ---------------------------------------------------------------------------
+
+/** 详解节点的纯文本（图号标签、图注都在这上面断言）。 */
+function nodeText(node) {
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (node === null || typeof node !== 'object') return '';
+  return (node.children ?? []).map(nodeText).join('');
+}
+
+test('详解配图内联：图紧跟讲它的那一段，不再落到「七、」之后', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const explain = [
+    '## 一、一句话说清',
+    '',
+    '这一段先给一句话定调：二极管与门就是「都高才高」。',
+    '',
+    '## 二、电路结构',
+    '',
+    '这一段讲电路结构：A 与 B 各经一只二极管接到 VCC。',
+    '',
+    '## 七、一句话小结',
+    '',
+    '这一段收尾，不再出现图。',
+  ].join('\n');
+  const figures = [
+    { path: '学习台/图片/a.png', caption: '图 7　二极管与门', page: 88, anchor: '一句话定调' },
+    { path: '学习台/图片/b.png', caption: '图 8　真值表', page: 89, anchor: '各经一只二极管接到 VCC' },
+  ];
+  const nodes = lib.analysisBlockNodes(explain, 'exp', figures);
+
+  // 段 A → 图 1 → 段 B → 图 2 → 段 C（段 C 是「七、」之后那一段）
+  assert.deepEqual(Array.from(nodes, (node) => node.type), ['div', 'p', 'figure', 'div', 'p', 'figure', 'div', 'p']);
+  assert.equal(nodes[2].props['data-figure-no'], 1);
+  assert.equal(nodes[5].props['data-figure-no'], 2);
+  assert.ok(nodeText(nodes[1]).includes('一句话定调'), '图 1 前面必须是讲它的那一段');
+  assert.ok(nodeText(nodes[4]).includes('各经一只二极管'), '图 2 前面必须是讲真值/结构的那一段');
+  const sevenAt = nodes.findIndex((node) => nodeText(node).includes('七、一句话小结'));
+  const lastFigureAt = nodes.map((node) => node.type).lastIndexOf('figure');
+  assert.ok(lastFigureAt < sevenAt, '结束段之前就该把图画完，不许再堆到七之后');
+  // 不传第三个参数时，行为与旧调用点完全一致（授课屏等）
+  assert.deepEqual(Array.from(lib.analysisBlockNodes(explain, 'exp'), (node) => node.type), ['div', 'p', 'div', 'p', 'div', 'p']);
+});
+
+test('详解配图图号：每个知识点从「图 1」重数，caption 的旧编号要剥掉', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.analysisBlockNodes('一段正文，提到二极管。', 'exp', [
+    { path: '学习台/图片/a.png', caption: '图 7　二极管与门', page: 88, anchor: '二极管' },
+    { path: '学习台/图片/b.png', caption: '看哪里：电平表与真值表' },
+  ]);
+  const figs = nodes.filter((node) => node.type === 'figure');
+  assert.equal(figs.length, 2);
+  // 图号单独一行（独立标签）+ 图注「图 N｜题」
+  assert.equal(nodeText(figs[0].children[0]), '图 1');
+  assert.equal(nodeText(figs[0].children[2]), '图 1｜二极管与门 · 教材第 88 页');
+  assert.equal(figs[0].props['data-figure-no'], 1);
+  assert.equal(nodeText(figs[1].children[0]), '图 2');
+  assert.equal(nodeText(figs[1].children[2]), '图 2｜看哪里：电平表与真值表', '没有页码就不追加页码');
+});
+
+test('详解配图兜底：没锚点 / 锚点没命中的图仍渲在文末，打标记且一张不丢', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.analysisBlockNodes('第一段话。\n\n第二段话。', 'exp', [
+    { path: '学习台/图片/a.png', caption: '图 1　甲' },
+    { path: '学习台/图片/b.png', caption: '图 2　乙', anchor: '第一段话' },
+    { path: '学习台/图片/c.png', caption: '图 3　丙', anchor: '这句在正文里根本没有' },
+  ]);
+  const kinds = Array.from(nodes, (node) => (node.type === 'figure' ? `图${node.props['data-figure-no']}` : 'p'));
+  assert.deepEqual(kinds, ['p', '图2', 'p', '图1', '图3']);
+  const figs = nodes.filter((node) => node.type === 'figure');
+  assert.equal(figs.length, 3, '三张图一张都不能丢');
+  assert.equal(figs[0].props['data-figure-unanchored'], undefined, '锚点命中的图不算兜底');
+  figs.slice(1).forEach((node) => assert.equal(node.props['data-figure-unanchored'], 'true'));
+  assert.deepEqual(Array.from(figs.slice(1), (node) => node.props['data-figure-no']), [1, 3], '兜底按数组原顺序');
+});
+
+test('详解配图路由：仍走 /materials/image 白名单，alt 带「图 N｜」', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const nodes = lib.analysisBlockNodes('正文一段。', 'exp', [
+    { path: '学习台/图片/c_digital/第03章/与门 x.png', caption: '图 3　与门电路', page: 0 },
+  ]);
+  const figure = nodes.find((node) => node.type === 'figure');
+  assert.ok(figure, '没锚点也要兜底渲出来');
+  const img = figure.children[1];
+  assert.equal(img.type, 'img');
+  assert.equal(img.props.src, `/api/study-assistant/materials/image?path=${encodeURIComponent('学习台/图片/c_digital/第03章/与门 x.png')}`);
+  assert.equal(img.props.alt, '图 1｜与门电路', 'alt 用完整图号 + 图题，复制/读屏都对得上');
+  assert.equal(img.props.loading, 'lazy');
+  assert.equal(typeof img.props.onError, 'function', '图被删时仍要能收起破图框');
+  assert.equal(nodeText(figure.children[2]), '图 1｜与门电路', 'page=0 时不追加「教材第 0 页」');
 });

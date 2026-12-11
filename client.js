@@ -3689,8 +3689,8 @@ body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"]{--sa-focus-pape
    现对比度：浅色约 12.5:1、暗色约 9.4:1，都在长读舒适区。
    全屏其余颜色一律由这两个变量派生（次要文字 = 字色 65%、描边 = 字色 18%、卡片底 = 字色 7%…），
    改配色只需改下面这两行的四个值。 */
-.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#f1ece3;--sa-eye-fg:#2b2824;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
-body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#262320;--sa-eye-fg:#cfc8ba;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#f1ece3;--sa-eye-fg:#2b2824;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg);--sa-eye-border:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+body[data-ds-dark-theme] .sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:#262320;--sa-eye-fg:#cfc8ba;--sa-focus-paper:var(--sa-eye-bg);--sa-focus-paper-base:var(--sa-eye-bg);background-color:var(--sa-eye-bg);background-image:none;color:var(--sa-eye-fg);--sa-eye-border:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
 /* 正文容器让位（2026-11-17 C1feat 返修）：正文卡 .sa-card / .sa-node-detail 自带 background:var(--dsw-alias-bg-layer-1)（:2082），
    会把下层米黄纸底盖成白/灰 —— 这是「中间颜色基本没变」的成因。护眼时把这些卡的背景改成透明/竖条纸色，
    让米黄（浅）/暖深（暗）纸底透出来，文字与标题也统一成暖黑/暖米色；边框改暖色调降突兀。 */
@@ -3763,6 +3763,115 @@ body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][da
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn{background:transparent}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn:not(.is-correct):not(.is-wrong):not(.primary){border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-btn:hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
+/* ③ 第 4 轮返修（2026-12-05）：护眼开着时这几处次要文字仍是冷灰 #adb2b8（label-caption / label-tertiary），
+       在暖墨纸上偏青、显脏。一律收成 65% 暖混色（与第 1 轮那 8 处次要文字同一档）。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-focus-chat-note,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-today,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-phase,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-pager-count,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-study-slot-hint{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+/* ④ 第 4 轮返修二（2026-12-06）：护眼下还有一批控件是冷的 —— 实测选中 chip（正计时 / 学过）文字 #f9fafb、
+       未选中 chip（未学 / 今天复习过了 / 标重点）文字 #cfd3d6 描边 #514e4c、课程下拉底 #1f1e1d 描边 #4c4b4b、
+       聊天输入框描边 #514e4c 与占位符 #757575。在暖墨纸上偏青发灰，全部收成暖调；
+       .primary 的品牌蓝描边与内发光在护眼下也让位给暖色。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-btn.primary,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-btn.primary{background:color-mix(in srgb,var(--sa-eye-fg) 16%,transparent);color:var(--sa-eye-fg);border-color:var(--sa-eye-fg);box-shadow:none}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-dock .sa-btn:not(.primary),
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-pager-select,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-input{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-input::placeholder{color:color-mix(in srgb,var(--sa-eye-fg) 50%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat .sa-input:focus-visible{border-color:var(--sa-eye-fg);box-shadow:0 0 0 3px color-mix(in srgb,var(--sa-eye-fg) 12%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-compose{border-top-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+/* ⑤ 第 5 轮（2026-12-06）：前四轮是「撞到哪修哪」，这一轮改成静态穷举 —— 临时脚本抽出 CSS 常量（718 条规则），
+   筛出「可能命中专注模式、且写了主题令牌或硬编码颜色」的 171 条，其中 106 条完全没有护眼覆盖。
+   下面按「中间讲义 / 左栏 / 右栏 / 批注浮层 / 上课视图 / 助手悬浮按钮」一次补齐。
+   故意不改的四类：内容语义色（标记徽标三色、pill 的 overdue/today/soon/cat-*）、对错状态色（上课选项与反馈）、
+   用户自选的高亮与色板（批注高亮、模糊命中、色板底色）、warn/error 提示色。
+   特异度：详情卡标题那条基线是 0,4,1，高过第 1 轮那条 0,4,0 的护眼覆盖 —— 这里补一条同特异度的显式兜底，不依赖继承。 */
+/* ⑤-1 中间讲义：详情卡标题与分节标题 */
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card>.sa-dock:first-child>.sa-grow:first-child,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card.sa-node-detail>.sa-dock:first-child>h3.sa-detail-title,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-section-title{color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-reading .sa-section-title{border-top-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+/* ⑤-2 左栏：退出区、批注停靠、高光索引、AI 材料导出 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-study-footer,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-annotation,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-pre,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-marks-chip{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-pre,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-marks-chip{background:transparent;color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-head{color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-label,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-hint,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-label,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-auto,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-note{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-marks-chip:hover,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export-scope.is-selected,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-panel .sa-annotation-swatch.is-selected,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-dock-panel .sa-annotation-flag.is-selected{outline-color:var(--sa-eye-fg)}
+/* ⑤-3 右栏：消息气泡、发言人、上课选点列表、拖拽把手、左右浮标 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-who,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-lesson-hint,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-lesson-meta{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-bubble,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-lesson-item{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-chat-msg.user .sa-focus-chat-bubble{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-lesson-item:hover{border-color:var(--sa-eye-fg)}
+/* ⑤-4 批注浮层（点正文才出现，但一出现就是一块冷色补丁）：底色回纸色，描边与文字走暖调；色板与高亮底色不动 */
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-bubble{background:var(--sa-eye-bg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg);box-shadow:0 8px 24px color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-bubble-input,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-item,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-highlight{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-badge,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-tools,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-swatch{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-badge{background:transparent;box-shadow:none}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-bubble-title,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-status,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-style-label,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-type,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-empty{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-content,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-insert{color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-insert{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent);border-left-color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-bubble-input:focus,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-swatch:hover,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-formula-hit:hover,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-mark:hover,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-mark-btn.is-selected,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-mark.is-flash{outline-color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-mark-btn.is-selected,
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-badge:hover{color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-badge:hover{border-color:var(--sa-eye-fg)}
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-annotation-mark.sa-annotation-found{box-shadow:inset 0 -2px var(--sa-eye-fg)}
+/* ⑤-5 上课视图剩余冷色：表格线、SVG 图元、复述输入、得分。对错状态色与 warn/error 一律不动 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-lastrun,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-figure-empty,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-arrow,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-edge-label,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-btn{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-figure-text{fill:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-figure-value,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-chart-bar,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-chart-dot{fill:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-chart-line{stroke:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-chart-axis{stroke:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-table th,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-table td,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-item{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-line{background:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-edge-label{background:var(--sa-eye-bg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-input{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-btn:hover,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell-on,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-score{color:var(--sa-eye-fg)}
+/* ⑤-6 助手悬浮按钮：专注模式下它被抬到同一层（见上面 .sa-assist 那条），底色与描边一起跟纸色。
+       只改按钮本身；.sa-assist-panel 面板有自己一套 light/dark 硬编码变量，成对改属另一件事，本轮不动。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-assist-fab{background-color:var(--sa-eye-bg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);box-shadow:0 2px 10px color-mix(in srgb,var(--sa-eye-fg) 12%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-assist-fab:hover,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-assist-fab[aria-expanded="true"]{background-color:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent);border-color:var(--sa-eye-fg)}
 /* 兼容旧标记 data-focus-reader（既有测试断言这些选择器；降级/回退时也用）。与 data-study-mode 同款纸底。 */
 .sa-reader-pane[data-focus-reader="true"]{position:fixed;inset:0;z-index:2147483000;display:block;height:100%;overflow:auto;overscroll-behavior:contain;--sa-focus-paper:var(--dsw-static-neutral-bluish-00, #fff);--sa-focus-paper-base:#fff;background-color:var(--sa-focus-paper);background-image:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1));padding:18px 18px 18px 212px;box-sizing:border-box;border-radius:var(--dsw-radius-sm)}
 .sa-root:has(.sa-reader-pane[data-focus-reader="true"]){z-index:2147483000}
@@ -4255,6 +4364,14 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-focus-stub{position:fixed;top:50%;transform:translateY(-50%);z-index:2147483003;padding:7px 3px;font-size:12px;line-height:1.4;writing-mode:vertical-rl;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);cursor:pointer}
 .sa-focus-stub[data-side="left"]{left:6px}
 .sa-focus-stub[data-side="right"]{right:6px}
+/* ⑤-7 第 5 轮补：边界中线与左右恢复浮标的护眼覆盖。
+   这两条**必须排在上面基线之后** —— tests/focus-three-column-probe.test.js:167 与
+   tests/http-assistant-threecol-width.test.js:22 的 cssRule() 都是 text.indexOf(选择器) 取首次出现，
+   写在基线前面会把测试带红（同第 2 轮 .sa-focus-chat 的处理）。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-boundary::before{background:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-boundary:hover::before,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-boundary[data-dragging="true"]::before{background:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-stub{background:var(--sa-eye-bg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
 /* 掌握度预览的「确认修改 / 取消」（v2-B 卡，2026-11-20）。
    只在助手发出的预览消息下面出现一行按钮：**预览不落库，点了确认才发第二个请求**。
    刻意不加任何「处理中」式的可见状态文案（沿用 A1 精神：界面不替用户下结论）。 */
@@ -4298,6 +4415,20 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
 .sa-asst-list-foot{display:flex;align-items:center;gap:8px;padding:5px 8px 2px;font-size:12px;color:var(--dsw-alias-label-caption)}
 .sa-asst-list-foot .sa-btn{min-height:24px;padding:1px 9px;font-size:12px;margin-left:auto}
 .sa-assist-summary-line{font-size:12px;color:var(--dsw-alias-label-caption);line-height:1.5;padding:2px 0}
+/* 崩溃兜底（2026-12-08 卡「面板错误边界加重试」）：错误页的提示小字 + 「重试 / 复制错误信息」一排按钮。
+   按钮底色与描边沿用既有 .sa-btn 令牌，这里只补排布；护眼覆盖在下面紧跟，
+   且整块排在护眼基线（第 1～5 轮，:3692 起）之后 —— cssRule() 是 text.indexOf 取首次出现，
+   写前面会拿到旧规则、把测试带红（同 :4257 那条注释的教训）。 */
+.sa-error-hint{margin:6px 0 0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-caption)}
+.sa-error-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.sa-error-actions .sa-btn{min-height:32px;padding:4px 12px;font-size:13px}
+.sa-error-count{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-caption)}
+/* 护眼：错误页也要跟着纸色走，不许留一批冷灰按钮（令牌只有 --sa-eye-fg，配色一律 color-mix）。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,var(--sa-eye-fg)) 70%,var(--sa-eye-fg))}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error-hint,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error-count{color:color-mix(in srgb,var(--sa-eye-fg) 65%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error-actions .sa-btn{background:transparent;border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent);color:var(--sa-eye-fg)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error-actions .sa-btn.primary{background:color-mix(in srgb,var(--sa-eye-fg) 16%,transparent);border-color:var(--sa-eye-fg);box-shadow:none}
 @media print{.sa-assist{display:none !important}}
 `;
 
@@ -11090,6 +11221,61 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       verticalAlign: 'top',
     };
     /**
+     * 详解插图节点（2026-12-11 配图内联卡）：原先「img + figcaption」是内联写在
+     * `analysisChildren` 里的一段代码，只能在文末整坨追加；现在抽成构造函数，
+     * 正文内联位置与文末兜底共用同一份标记 —— 图号 / 图注 / alt 只有一处口径。
+     *
+     * 图号口径（用户 m13582 / m13730）：每个知识点内从「图 1」重新数，编号 = 该图在
+     * 本点 figures 数组里的下标 + 1；caption 自带的旧编号先剥掉，免得屏幕上出现
+     * 「图 1｜图 7 二极管与门」这种双编号。
+     */
+    const ANALYSIS_FIGURE_NO_PATTERN = /^图\s*\d+\s*[、.．:：|｜\-–—]?\s*/u;
+    /** 剥掉 caption 里的旧图号，只留图题；剥完为空说明整条 caption 就是个编号，退回原文。 */
+    const figureTitleOf = (figure) => {
+      const raw = typeof figure?.caption === 'string' ? figure.caption.trim() : '';
+      const stripped = raw.replace(ANALYSIS_FIGURE_NO_PATTERN, '').trim();
+      return stripped !== '' ? stripped : raw;
+    };
+    /**
+     * 一张图 → 一个 `<figure>`：独立图号行 + 图 + 图注。
+     * `unanchored` 为真表示这张图没找到锚点、被兜底放到文末，节点上打
+     * `data-figure-unanchored`，验收脚本按这个属性数「还堆在文末的图」。
+     */
+    const analysisFigureNode = (figure, index, key, unanchored = false) => {
+      const number = index + 1;
+      const page = Number(figure?.page);
+      const hasPage = Number.isFinite(page) && page > 0;
+      const caption = figureTitleOf(figure);
+      const title = caption === '' ? `图 ${number}` : `图 ${number}｜${caption}`;
+      const figureProps = { key, 'data-figure-no': number, style: { margin: '8px 0 0' } };
+      if (unanchored) figureProps['data-figure-unanchored'] = 'true';
+      const path = typeof figure?.path === 'string' ? figure.path : '';
+      return h('figure', figureProps,
+        // 图号单独一行、加粗小字：图夹在正文中间时，不靠图注也能一眼认号
+        h('div', { key: `${key}-no`, className: 'sa-muted', style: { fontSize: '0.8125em', fontWeight: 600, lineHeight: 1.6 } },
+          `图 ${number}`),
+        h('img', {
+          src: `${API}/materials/image?path=${encodeURIComponent(path)}`,
+          alt: title,
+          loading: 'lazy',
+          style: {
+            display: 'block',
+            maxWidth: '100%',
+            background: '#fff',
+            border: '1px solid var(--dsw-alias-border-l1)',
+            borderRadius: 'var(--dsw-radius-sm)',
+          },
+          // 图没了（索引登记过但文件被删）就收起，不留一个破图框
+          onError: (event) => {
+            if (event !== null && event !== undefined && event.currentTarget !== null) event.currentTarget.style.display = 'none';
+          },
+        }),
+        caption !== '' || hasPage
+          ? h('figcaption', { className: 'sa-muted', style: { fontSize: '0.875em', marginTop: 2 } },
+            `${title}${hasPage ? ` · 教材第 ${page} 页` : ''}`)
+          : null);
+    };
+    /**
      * 详解正文的**块级**渲染：空行切段（沿用 `analysisParagraphs`），段内再认
      * `### 小标题`（独占一段）、竖线表格（整段都是 `| … |`）、列表（整段或与正文混排都行），
      * 其余按段落。
@@ -11114,9 +11300,20 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       return h(tag, { key, style: { margin: '6px 0 0', paddingLeft: 20, fontSize: '1em', lineHeight: 1.65 } },
         items.map((item, index) => h('li', { key: `${key}-li${index}` }, ...inline(item.text, `${key}-li${index}`))));
     };
-    const analysisBlockNodes = (text, keyPrefix) => {
+    const analysisBlockNodes = (text, keyPrefix, figures = []) => {
       const nodes = [];
       let afterHeading = false;
+      // 配图（2026-12-11 配图内联卡）：第三个参数可选，每项可带 `anchor`（本段正文里的精确子串）。
+      // 每渲完一段就查有没有图的锚点命中它，命中就紧跟这一段插进去 —— 图跟着讲它的那段走，
+      // 不再等全文读完才在文末一次性堆出来；没锚点或锚点没命中的图仍按原顺序兜底到文末。
+      // 不传第三个参数时与改造前完全同行为（授课屏等旧调用点不受影响）。
+      // 图号 = 图在本数组里的下标 + 1，所以这里**不**过滤坏项（过滤会让号码和 detailFigures
+      // 的下标错位），坏项在两处 forEach 里各自跳过。
+      const figureList = Array.isArray(figures) ? figures : [];
+      /** 已经插进正文里的图（按下标记）；文末兜底只看这里，既不丢图也不重复。 */
+      const placedFigures = new Set();
+      /** 锚点匹配只做空白归一化：全角空格、段内折行、换行都不算差异。 */
+      const compactForAnchor = (value) => String(value ?? '').replace(/\s+/gu, '');
       // 2026-11-12：先按空行切段；再把「整行就是一条公式」的行**单独成段**。
       // 以前它们和上下文同处一段，段内换行按 pre-wrap 显示 ——：
       // 大分式把整行撑高、旁边的字被挤到分式上下两端（用户实测截图里最难看的一处）。
@@ -11149,106 +11346,131 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       splitMathBlocks(analysisParagraphs(text)).forEach((part, blockIndex) => {
         const key = `${keyPrefix}-${blockIndex}`;
         const prevWasHeading = afterHeading;
-        // 整行公式：直接用它自己的节点（居中放大的行间公式），不再拆成「E」「=」「分式」三块
-        if (typeof part === 'object' && part !== null && part.formula) {
-          nodes.push(h('div', { key, style: { ...MATH_BLOCK_STYLE, margin: '10px 0', textAlign: 'center', maxWidth: '100%', overflowX: 'auto' } }, ...part.formula));
-          return;
-        }
-        const lines = part.split('\n').map((line) => line.trim()).filter((line) => line !== '');
-        if (lines.length === 0) return;
-        // ① 表格：整段都是竖线行（至少两行，含一行分隔），否则会误伤正文里的 `a|b`
-        if (lines.length >= 2 && lines.every(isTableRow) && lines.some(isTableRule)) {
-          const rows = normalizeTableRows(lines.filter((line) => !isTableRule(line)).map(tableCells));
-          const head = rows.shift() ?? [];
-          const headRow = h('tr', { key: `${key}-head-row` },
-            ...head.map((cell, index) => h('th', { key: `${key}-th${index}`, style: { ...ANALYSIS_CELL_STYLE, fontWeight: 600 } }, ...analysisInline(cell, `${key}-th${index}`))));
-          const bodyRows = rows.map((row, rowIndex) => h('tr', { key: `${key}-r${rowIndex}` },
-            ...row.map((cell, index) => h('td', { key: `${key}-r${rowIndex}c${index}`, style: ANALYSIS_CELL_STYLE },
-              ...analysisInline(cell, `${key}-r${rowIndex}c${index}`)))));
-          const tableNode = h('table', { style: { borderCollapse: 'collapse', fontSize: '0.875em', lineHeight: 1.5 } },
-            head.length > 0 ? h('thead', { key: `${key}-head` }, headRow) : null,
-            h('tbody', { key: `${key}-body` }, ...bodyRows));
-          nodes.push(h('div', { key, style: { margin: '8px 0 0', overflowX: 'auto' } }, tableNode));
-          return;
-        }
-        // ② 小标题：`### 一、结构` 独占一段；与正文同段时按普通文字渲染（不猜）
-        // ② 标题：原只认 `###` 且只有一点点字号差（用户报「一根加粗结构，不清晰」），
-        // 2026-11-04 起认 `#`~`######` 并分级，见 HEADING_STYLE。
-        // 2026-11-12 修：以前要求「这一整段只有一行」。可讲义里标题后**很少有空行**
-        // （`# 第12章…` 紧接 `## 12.1…` 紧接正文），整段被并成一大块，`#` 就原样露出来了 ——
-        // 用户报的「只有一个加粗结构」根子在这儿。现在按行逐条收：认得的行各自成块，其余并段。
-        /** 生成节点：以 `#`~`######` 开头的一行 → 分级标题；否则 null（交给后面的分支）。 */
-        const headingNodeOf = (line, key) => {
-          const match = /^(#{1,6})\s+(.*)$/u.exec(line);
-          if (match === null) return null;
-          return h('div', { key, style: HEADING_STYLE(match[1].length) }, ...mixedTextNodes(match[2], `${key}-h`));
-        };
-        if (headingNodeOf(lines[0], `${key}-h0`) !== null && lines.length > 1) {
-          let group = [];
-          let headingIndex = 0;
-          const flushGroup = () => {
-            if (group.length === 0) return;
-            const textPart = group.join('\n');
-            nodes.push(h('p', { key: `${key}-gp${headingIndex}`, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: '1.65', whiteSpace: 'pre-wrap' } },
-              ...analysisInline(textPart, `${key}-gp${headingIndex}`)));
-            group = [];
-          };
-          lines.forEach((line) => {
-            const node = headingNodeOf(line, `${key}-hx${headingIndex}`);
-            if (node !== null) { flushGroup(); nodes.push(node); headingIndex += 1; afterHeading = true; return; }
-            group.push(line);
-          });
-          flushGroup();
-          return;
-        }
-        const heading = /^(#{1,6})\s+(.*)$/u.exec(lines[0]);
-        if (heading !== null && lines.length === 1) {
-          const level = heading[1].length;
-          nodes.push(h('div', { key, style: HEADING_STYLE(level) }, ...analysisInline(heading[2], `${key}-h`)));
-          afterHeading = true;
-          return;
-        }
-        // ②' 要点：`**标签**：内容` 独占一段 → 标签另起一行加重，内容在下（不再混成一片）
-        const lead = lines.length === 1 && !prevWasHeading ? leadLabelOf(lines[0]) : null;
-        if (lead !== null) {
-          const rest = lines[0].slice(lead.end).trimStart();
-          nodes.push(h('div', { key, style: { margin: '10px 0 0' } },
-            h('div', { key: `${key}-lb`, style: { fontSize: '0.9375em', fontWeight: 700, lineHeight: 1.6 } }, ...analysisInline(lead.raw, `${key}-lb`)),
-            rest === '' ? null : h('p', { key: `${key}-bd`, style: { margin: '2px 0 0', fontSize: '1em', lineHeight: 1.75, whiteSpace: 'pre-wrap' } }, ...mixedTextNodes(rest, `${key}-bd`))));
-          return;
-        }
-        // ③ 没有列表行：普通段落（pre-wrap 保留段内换行）
-        if (!lines.some(isListLine)) {
-          nodes.push(h('p', { key, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: 1.65, whiteSpace: 'pre-wrap' } },
-            ...mixedTextNodes(part, key)));
-          return;
-        }
-        // ④ 有列表行：连续的列表行成一组，其余行成段落，**保持原顺序**
-        let buffer = [];
-        const flushParagraph = () => {
-          if (buffer.length === 0) return;
-          const textPart = buffer.join('\n');
-          nodes.push(h('p', { key: `${key}-p${nodes.length}`, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: 1.65, whiteSpace: 'pre-wrap' } },
-            ...mixedTextNodes(textPart, `${key}-p${nodes.length}`)));
-          buffer = [];
-        };
-        for (let i = 0; i < lines.length; i += 1) {
-          const line = lines[i];
-          if (isListLine(line)) {
-            flushParagraph();
-            const items = [];
-            while (i < lines.length && isListLine(lines[i])) {
-              items.push({ raw: lines[i], text: lines[i].replace(LIST_LINE_PATTERN, '') });
-              i += 1;
-            }
-            nodes.push(listNode(items, `${key}-list${nodes.length}`));
-            i -= 1;
-          } else {
-            buffer.push(line);
+        // 这一段（整行公式取它的公式源码）的原文，供 figures[i].anchor 命中判定
+        const partRaw = typeof part === 'string' ? part : String(part?.source ?? '');
+        // 本段先攒进 chunk：下面各分支原有的 `return` 依旧只结束「这一段」，语义不变；
+        // 段渲完再整批 push 进 nodes，尾部就能把命中本段的图插在它后面。
+        const chunk = [];
+        const buildPart = () => {
+          // 整行公式：直接用它自己的节点（居中放大的行间公式），不再拆成「E」「=」「分式」三块
+          if (typeof part === 'object' && part !== null && part.formula) {
+            chunk.push(h('div', { key, style: { ...MATH_BLOCK_STYLE, margin: '10px 0', textAlign: 'center', maxWidth: '100%', overflowX: 'auto' } }, ...part.formula));
+            return;
           }
-        }
-        flushParagraph();
-        afterHeading = false;
+          const lines = part.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+          if (lines.length === 0) return;
+          // ① 表格：整段都是竖线行（至少两行，含一行分隔），否则会误伤正文里的 `a|b`
+          if (lines.length >= 2 && lines.every(isTableRow) && lines.some(isTableRule)) {
+            const rows = normalizeTableRows(lines.filter((line) => !isTableRule(line)).map(tableCells));
+            const head = rows.shift() ?? [];
+            const headRow = h('tr', { key: `${key}-head-row` },
+              ...head.map((cell, index) => h('th', { key: `${key}-th${index}`, style: { ...ANALYSIS_CELL_STYLE, fontWeight: 600 } }, ...analysisInline(cell, `${key}-th${index}`))));
+            const bodyRows = rows.map((row, rowIndex) => h('tr', { key: `${key}-r${rowIndex}` },
+              ...row.map((cell, index) => h('td', { key: `${key}-r${rowIndex}c${index}`, style: ANALYSIS_CELL_STYLE },
+                ...analysisInline(cell, `${key}-r${rowIndex}c${index}`)))));
+            const tableNode = h('table', { style: { borderCollapse: 'collapse', fontSize: '0.875em', lineHeight: 1.5 } },
+              head.length > 0 ? h('thead', { key: `${key}-head` }, headRow) : null,
+              h('tbody', { key: `${key}-body` }, ...bodyRows));
+            chunk.push(h('div', { key, style: { margin: '8px 0 0', overflowX: 'auto' } }, tableNode));
+            return;
+          }
+          // ② 小标题：`### 一、结构` 独占一段；与正文同段时按普通文字渲染（不猜）
+          // ② 标题：原只认 `###` 且只有一点点字号差（用户报「一根加粗结构，不清晰」），
+          // 2026-11-04 起认 `#`~`######` 并分级，见 HEADING_STYLE。
+          // 2026-11-12 修：以前要求「这一整段只有一行」。可讲义里标题后**很少有空行**
+          // （`# 第12章…` 紧接 `## 12.1…` 紧接正文），整段被并成一大块，`#` 就原样露出来了 ——
+          // 用户报的「只有一个加粗结构」根子在这儿。现在按行逐条收：认得的行各自成块，其余并段。
+          /** 生成节点：以 `#`~`######` 开头的一行 → 分级标题；否则 null（交给后面的分支）。 */
+          const headingNodeOf = (line, key) => {
+            const match = /^(#{1,6})\s+(.*)$/u.exec(line);
+            if (match === null) return null;
+            return h('div', { key, style: HEADING_STYLE(match[1].length) }, ...mixedTextNodes(match[2], `${key}-h`));
+          };
+          if (headingNodeOf(lines[0], `${key}-h0`) !== null && lines.length > 1) {
+            let group = [];
+            let headingIndex = 0;
+            const flushGroup = () => {
+              if (group.length === 0) return;
+              const textPart = group.join('\n');
+              chunk.push(h('p', { key: `${key}-gp${headingIndex}`, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: '1.65', whiteSpace: 'pre-wrap' } },
+                ...analysisInline(textPart, `${key}-gp${headingIndex}`)));
+              group = [];
+            };
+            lines.forEach((line) => {
+              const node = headingNodeOf(line, `${key}-hx${headingIndex}`);
+              if (node !== null) { flushGroup(); chunk.push(node); headingIndex += 1; afterHeading = true; return; }
+              group.push(line);
+            });
+            flushGroup();
+            return;
+          }
+          const heading = /^(#{1,6})\s+(.*)$/u.exec(lines[0]);
+          if (heading !== null && lines.length === 1) {
+            const level = heading[1].length;
+            chunk.push(h('div', { key, style: HEADING_STYLE(level) }, ...analysisInline(heading[2], `${key}-h`)));
+            afterHeading = true;
+            return;
+          }
+          // ②' 要点：`**标签**：内容` 独占一段 → 标签另起一行加重，内容在下（不再混成一片）
+          const lead = lines.length === 1 && !prevWasHeading ? leadLabelOf(lines[0]) : null;
+          if (lead !== null) {
+            const rest = lines[0].slice(lead.end).trimStart();
+            chunk.push(h('div', { key, style: { margin: '10px 0 0' } },
+              h('div', { key: `${key}-lb`, style: { fontSize: '0.9375em', fontWeight: 700, lineHeight: 1.6 } }, ...analysisInline(lead.raw, `${key}-lb`)),
+              rest === '' ? null : h('p', { key: `${key}-bd`, style: { margin: '2px 0 0', fontSize: '1em', lineHeight: 1.75, whiteSpace: 'pre-wrap' } }, ...mixedTextNodes(rest, `${key}-bd`))));
+            return;
+          }
+          // ③ 没有列表行：普通段落（pre-wrap 保留段内换行）
+          if (!lines.some(isListLine)) {
+            chunk.push(h('p', { key, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: 1.65, whiteSpace: 'pre-wrap' } },
+              ...mixedTextNodes(part, key)));
+            return;
+          }
+          // ④ 有列表行：连续的列表行成一组，其余行成段落，保持原顺序
+          let buffer = [];
+          const flushParagraph = () => {
+            if (buffer.length === 0) return;
+            const textPart = buffer.join('\n');
+            chunk.push(h('p', { key: `${key}-p${chunk.length}`, style: { margin: '6px 0 0', fontSize: '1em', lineHeight: 1.65, whiteSpace: 'pre-wrap' } },
+              ...mixedTextNodes(textPart, `${key}-p${chunk.length}`)));
+            buffer = [];
+          };
+          for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (isListLine(line)) {
+              flushParagraph();
+              const items = [];
+              while (i < lines.length && isListLine(lines[i])) {
+                items.push({ raw: lines[i], text: lines[i].replace(LIST_LINE_PATTERN, '') });
+                i += 1;
+              }
+              chunk.push(listNode(items, `${key}-list${chunk.length}`));
+              i -= 1;
+            } else {
+              buffer.push(line);
+            }
+          }
+          flushParagraph();
+          afterHeading = false;
+        };
+        buildPart();
+        nodes.push(...chunk);
+        // 锚点命中就紧跟本段：多张图命中同一段时按 figures 原顺序插，同一张图只插一次
+        figureList.forEach((figure, figureIndex) => {
+          if (placedFigures.has(figureIndex)) return;
+          if (figure === null || typeof figure !== 'object') return;
+          const anchor = typeof figure.anchor === 'string' ? compactForAnchor(figure.anchor) : '';
+          if (anchor === '' || !compactForAnchor(partRaw).includes(anchor)) return;
+          placedFigures.add(figureIndex);
+          nodes.push(analysisFigureNode(figure, figureIndex, `${key}-fig${figureIndex}`));
+        });
+      });
+      // 兜底：没锚点、或锚点在本点 explain 里没命中的图，按原顺序追加到文末并打标。
+      // 宁可位置不理想也不丢图 —— 旧数据与其余三科还没写锚点，走的都是这条。
+      figureList.forEach((figure, figureIndex) => {
+        if (placedFigures.has(figureIndex)) return;
+        if (figure === null || typeof figure !== 'object') return;
+        nodes.push(analysisFigureNode(figure, figureIndex, `${keyPrefix}-fig-un${figureIndex}`, true));
       });
       return nodes;
     };
@@ -11377,7 +11599,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       return nodes;
     };
 
-    /** 「原文」那一档的等宽样式（两处正文卡共用）。 */
+    /** 「原文」那一档的等宽样式（两处正文卡共用）。
+     *
+     * 护眼（2026-12-05 第 4 轮返修）：background / color / border 三项原来直接写死主题令牌。
+     * 它们是**内联**样式，优先级高于一切 CSS 选择器，所以护眼块里那条「正文卡后代一律 color:inherit」
+     * 压不住它 —— 实测护眼开着时讲解正文仍是冷白 #f9fafb、内框描边仍是中性灰，等于护眼只护了底色。
+     * 改成先读 --sa-eye-*（护眼开时由阅读面那两行定义）、护眼关时回退原主题令牌，关掉护眼一字不变。
+     * --sa-eye-border 只在阅读面那两行定义，所以右栏不受影响。 */
     const MATERIAL_PRE_STYLE = {
       margin: 0,
       maxHeight: '46vh',
@@ -11387,9 +11615,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       fontSize: 14,
       lineHeight: 1.6,
-      background: 'var(--dsw-alias-bg-base)',
-      color: 'var(--dsw-alias-label-primary)',
-      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--sa-eye-bg, var(--dsw-alias-bg-base))',
+      color: 'var(--sa-eye-fg, var(--dsw-alias-label-primary))',
+      border: '1px solid var(--sa-eye-border, var(--dsw-alias-border-l1))',
       borderRadius: 'var(--dsw-radius-sm)',
       padding: 10,
     };
@@ -11403,9 +11631,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       margin: 0,
       maxHeight: '52vh',
       overflow: 'auto',
-      background: 'var(--dsw-alias-bg-base)',
-      color: 'var(--dsw-alias-label-primary)',
-      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--sa-eye-bg, var(--dsw-alias-bg-base))',
+      color: 'var(--sa-eye-fg, var(--dsw-alias-label-primary))',
+      border: '1px solid var(--sa-eye-border, var(--dsw-alias-border-l1))',
       borderRadius: 'var(--dsw-radius-sm)',
       padding: '10px 14px',
     };
@@ -13713,36 +13941,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 .filter((word) => typeof word === 'string' && word !== '')
                 .map((word, index) => pill(word, 'soon')),
             ),
-            ...analysisBlockNodes(selectedPoint.explain, 'exp'),
-            detailFigures.length > 0
-              ? h('div', { className: 'sa-reading', style: { marginTop: 8 } },
-                ...detailFigures.map((figure, index) => {
-                  const page = Number(figure.page);
-                  const caption = typeof figure.caption === 'string' ? figure.caption.trim() : '';
-                  const hasPage = Number.isFinite(page) && page > 0;
-                  return h('figure', { key: `fig${index}`, style: { margin: '8px 0 0' } },
-                    h('img', {
-                      src: `${API}/materials/image?path=${encodeURIComponent(figure.path)}`,
-                      alt: caption,
-                      loading: 'lazy',
-                      style: {
-                        display: 'block',
-                        maxWidth: '100%',
-                        background: '#fff',
-                        border: '1px solid var(--dsw-alias-border-l1)',
-                        borderRadius: 'var(--dsw-radius-sm)',
-                      },
-                      // 图没了（索引登记过但文件被删）就收起，不留一个破图框
-                      onError: (event) => {
-                        if (event !== null && event !== undefined && event.currentTarget !== null) event.currentTarget.style.display = 'none';
-                      },
-                    }),
-                    caption !== '' || hasPage
-                      ? h('figcaption', { className: 'sa-muted', style: { fontSize: '0.875em', marginTop: 2 } },
-                        `${caption}${hasPage ? `${caption !== '' ? ' · ' : ''}教材第 ${page} 页` : ''}`)
-                      : null);
-                }))
-              : null,
+            // 配图（2026-12-11）：图交给 analysisBlockNodes 按 anchor 内联，紧跟讲它的那一段；
+            // 没锚点的图由它自己兜底到文末 —— 这里不再统一追加，否则同一张图会渲染两遍。
+            ...analysisBlockNodes(selectedPoint.explain, 'exp', detailFigures),
             typeof selectedPoint.analogy === 'string' && selectedPoint.analogy.trim() !== ''
               ? h('div', { style: { marginTop: 8, fontSize: '1em', lineHeight: 1.6 } },
                 h('strong', null, '打个比方：'), ...mathInlineNodes(selectedPoint.analogy.trim(), 'ana'))
@@ -17948,39 +18149,124 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
     }
 
     /**
+     * 重试用的「重挂层」：只把 children 原样交回去，**不产生任何 DOM**。
+     *
+     * 为什么不用一层 `div`（哪怕是 display:contents）：主面板的宿主就是这一格，
+     * 多包一层宿主元素会动到 DOM 形状 —— client-nav.test.js 的极简 renderer
+     * 不展开宿主元素的 children，包一层就整棵页签树都取不到（2026-12-08 实测两例红）。
+     * 包成一个组件、把 key 放在组件元素上，React 语义同样是「key 变 ⇒ 旧树卸载、子树重挂」。
+     */
+    function AttemptSlot(props) {
+      return props.children ?? null;
+    }
+
+    /**
      * 面板自带的错误边界。
      *
      * 为什么需要：槽位渲染器只在 React 树里报错，并把这一格退化成
      * `<div data-slot-error="main">` 空壳 —— 界面上就是「点了没反应 / 一片空白」，
      * 原因只出现在控制台里。上线阶段没有 DevTools 就完全瞎了。
      * 这里把异常就地渲染成可读文字，同时上报给渲染器的 entry-error 通道。
+     *
+     * 2026-12-08 补兜底：崩溃页加「重试 / 复制错误信息」两条自救路 ——
+     * 重试只清失败态、按 attempt 重挂子树（不重拉数据，用户已定）；复制复用既有的
+     * copyTextToClipboard，整条不可用才退 window.prompt，绝不自己落盘。
      */
     class PanelBoundary extends React.Component {
       constructor(props) {
         super(props);
-        this.state = { failure: null };
+        // attempt 参与正常态包裹盒的 key：重试一次就换一棵新树，不会复用崩坏的旧树。
+        this.state = { failure: null, attempt: 0, copied: false };
+        this.copyTimer = null;
+        // await 剪贴板期间组件可能已被卸载：置 false 后不再 setState（真 React 里那是空操作+告警）。
+        this.alive = true;
+        this.onRetry = this.onRetry.bind(this);
+        this.onCopy = this.onCopy.bind(this);
       }
 
       static getDerivedStateFromError(failure) {
-        return { failure };
+        // 新一次崩溃只清「已复制」的临时文案，attempt 留着（连崩两次后「已重试 N 次」仍可读）。
+        return { failure, copied: false };
       }
 
       componentDidCatch(failure) {
         this.props.onFailure?.(failure);
       }
 
+      componentWillUnmount() {
+        this.alive = false;
+        if (this.copyTimer !== null) {
+          clearTimeout(this.copyTimer);
+          this.copyTimer = null;
+        }
+      }
+
+      /** 重试＝只清失败态并递增 attempt，**不重拉任何数据**（用户 2026-12-08 已定口径）。 */
+      onRetry() {
+        this.setState((previous) => ({
+          failure: null,
+          copied: false,
+          attempt: (Number(previous?.attempt) || 0) + 1,
+        }));
+      }
+
+      failureDetail() {
+        return String(this.state.failure?.stack ?? this.state.failure?.message ?? this.state.failure);
+      }
+
+      /**
+       * 复制失败详情：复用既有的 `copyTextToClipboard`（navigator.clipboard → textarea+execCommand），
+       * 整条不可用才退 `window.prompt` 把原文摊给用户自己抄 —— **不假装复制成功、也不落盘**。
+       */
+      async onCopy() {
+        const text = this.failureDetail();
+        let copiedOk = false;
+        try {
+          copiedOk = (await copyTextToClipboard(text)) === true;
+        } catch {
+          copiedOk = false;
+        }
+        if (copiedOk !== true) {
+          if (typeof window !== 'undefined' && window !== null && typeof window.prompt === 'function') {
+            try {
+              window.prompt('复制下面的错误信息发给开发者：', text);
+            } catch {
+              // prompt 也被禁用 → 放弃，按钮保持原样
+            }
+          }
+          return;
+        }
+        if (this.alive === false) return;
+        this.setState({ copied: true });
+        if (this.copyTimer !== null) clearTimeout(this.copyTimer);
+        this.copyTimer = setTimeout(() => {
+          this.copyTimer = null;
+          this.setState({ copied: false });
+        }, 1500);
+      }
+
       render() {
+        const attempt = Number(this.state.attempt) || 0;
         if (this.state.failure !== null) {
-          const detail = String(this.state.failure?.stack ?? this.state.failure?.message ?? this.state.failure);
+          const detail = this.failureDetail();
           return h('div', { className: 'sa-root', 'data-sa-panel': true },
             h('div', { className: 'sa-head' }, h('h2', null, TEXT.title)),
             h('div', { className: 'sa-body' },
               h('div', { className: 'sa-error' }, '面板渲染失败：'),
+              h('p', { className: 'sa-error-hint' }, '这不是你的操作问题。先点重试；还不行就把下面的信息复制发我。'),
+              h('div', { className: 'sa-error-actions' },
+                h('button', { type: 'button', className: 'sa-btn primary', 'data-sa-action': 'retry', onClick: this.onRetry }, '重试'),
+                h('button', { type: 'button', className: 'sa-btn', 'data-sa-action': 'copy-error', onClick: this.onCopy },
+                  this.state.copied === true ? '已复制' : '复制错误信息'),
+                attempt > 0 ? h('span', { className: 'sa-error-count' }, `已重试 ${attempt} 次`) : null,
+              ),
               h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 14, marginTop: 8 } }, detail),
             ),
           );
         }
-        return this.props.children;
+        // 正常态：key 跟 attempt 走 ⇒ 重试后子树整体卸载重挂（AttemptSlot 不含 DOM）；
+        // 只清 failure 不换 key 的话，崩坏的内部状态会原样复活。
+        return h(AttemptSlot, { key: `attempt-${attempt}` }, this.props.children);
       }
     }
 
@@ -18213,6 +18499,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
        * —— 否则所谓「防漂移」的测试其实只测了 core.js 自己（本会话修正过这个假测试）。
        */
       internals: {
+        // 崩溃兜底（2026-12-08）：错误边界本体交给测试 ——
+        // 崩溃页的「重试 / 复制错误信息」不必靠截图或起浏览器才验得了。
+        panelBoundary: PanelBoundary,
         // 三栏：栏宽夹取与边界常量交给测试，拖拽手感不必靠重启宿主才验得了。
         focusLayout: {
           clamp: clampFocusSize,
@@ -18392,6 +18681,9 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         // 详解渲染（2026-10-26）：正文的轻量 Markdown（行内 + 块级）与插图区块
         analysisInline,
         analysisBlockNodes,
+        // 详解插图节点（2026-12-11 配图内联卡）：图号 / 图注 / alt 只有这一处口径，
+        // 测试直接调它验「图 N｜题」与 `data-figure-no`，不必重启宿主看界面
+        analysisFigureNode,
         // 教材页正文卡的排版预览（2026-10-27 晚）：跨行 `$$…$$`、`#` 标题、分隔线，
         // 其余交给 analysisBlockNodes；「排版 / 原文」两档由 MaterialReading 组件切换
         materialPreviewNodes,

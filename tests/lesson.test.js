@@ -29,6 +29,7 @@ import {
   LESSON_PLAN_MAX_TOKENS,
   LESSON_RETELL_KEEP,
   LESSON_SCHEMA_VERSION,
+  LESSON_STYLE_MAX,
   LESSON_TAKEAWAY_MAX,
   LESSON_VARIANT_COUNT,
   appendLessonRetell,
@@ -48,6 +49,7 @@ import {
   normalizeTexDelimiters,
   readLesson,
   selectBankQuestions,
+  selectStyleExamples,
   updateLessonLastRun,
   writeLesson,
 } from '../lib/lesson.js';
@@ -626,6 +628,130 @@ test('selectBankQuestions：按 knowledgeNames 匹配节点名（大小写/空�
   assert.equal(selectBankQuestions(questions, '无向图的度', 1).length, 1);
   assert.deepEqual(selectBankQuestions(questions, '完全没听过的点'), []);
   assert.deepEqual(selectBankQuestions(null, '无向图的度'), []);
+});
+
+test('selectStyleExamples：同章优先、最多 3 条，且与候选真题（bank）不重复', () => {
+  const nodes = [
+    { id: 'k1', name: '无向图的度', chapter: '第6章 图论', courseId: 'c_ds' },
+    { id: 'k2', name: '握手定理', chapter: '第6章 图论', courseId: 'c_ds' },
+    { id: 'k3', name: '邻接矩阵', chapter: '第6章 图论', courseId: 'c_ds' },
+    { id: 'k4', name: '哈夫曼树', chapter: '第7章 树', courseId: 'c_ds' },
+    { id: 'k5', name: '握手定理', chapter: '第9章 重复名（同名取第一个）', courseId: 'c_ds' },
+  ];
+  const target = { id: 'k9', name: '有向图的度', chapter: '第6章 图论', courseId: 'c_ds', evidence: [{ type: 'question', id: 'q_bank' }] };
+  const base = { courseId: 'c_ds', kind: 'homework' };
+  const questions = [
+    { ...base, id: 'q_bank', homeworkSeq: 4, no: '4.1', prompt: '有向图的度怎么算？', answer: 'A', steps: [], knowledgeNames: ['有向图的度'] },
+    { ...base, id: 'q1', homeworkSeq: 5, no: '5.1', prompt: '握手定理怎么用？', answer: 'B', steps: ['先数出每个点的度', '再求和'], knowledgeNames: ['握手定理'] },
+    { ...base, id: 'q2', homeworkSeq: 5, no: '5.2', prompt: '邻接矩阵怎么存无向图？', answer: 'C', steps: [], knowledgeNames: ['邻接矩阵'] },
+    { ...base, id: 'q3', homeworkSeq: 6, no: '6.1', prompt: '哈夫曼树怎么建？', answer: 'D', steps: [], knowledgeNames: ['哈夫曼树'] },
+    { ...base, id: 'q4', homeworkSeq: 6, no: '6.2', prompt: '无向图度数之和是多少？', answer: 'E', steps: [], knowledgeNames: ['无向图的度', '握手定理'] },
+    { ...base, id: 'q5', homeworkSeq: 7, no: '7.1', prompt: '连通分量怎么数？', answer: 'F', steps: [], knowledgeNames: ['库里没收录的点'] },
+    { ...base, courseId: 'c_phy', id: 'q6', homeworkSeq: 8, no: '8.1', prompt: '别的科目的题', answer: 'G', steps: [], knowledgeNames: ['握手定理'] },
+  ];
+  const picked = selectStyleExamples(questions, nodes, target);
+  assert.equal(picked.length, LESSON_STYLE_MAX, '最多 3 条，不许把整章真题都塞进去');
+  assert.deepEqual(picked.map((item) => item.id), ['q1', 'q2', 'q4'], '同章真题按题目库顺序取，跨章的排在后面');
+  assert.equal(picked.every((item) => item.chapter === '第6章 图论'), true, '同章优先');
+  assert.ok(!picked.some((item) => item.id === 'q_bank'), 'bank 里已经单独喂过的真题不许重复');
+  assert.ok(!picked.some((item) => item.id === 'q6'), '别的科目的题不许混进来');
+  assert.equal(picked[0].homeworkSeq, 5);
+  assert.equal(picked[0].no, '5.1');
+});
+
+test('selectStyleExamples：同章一条都没有时按同科目补（跨章），补不到就给空数组，不硬凑', () => {
+  const nodes = [
+    { id: 'k1', name: '哈夫曼树', chapter: '第7章 树', courseId: 'c_ds' },
+    { id: 'k2', name: '平衡二叉树', chapter: '第7章 树', courseId: 'c_ds' },
+  ];
+  // 目标点在第 6 章，同章在题库里一条都没有，只能按「同科目 + 题型对得上」补
+  const target = { id: 'k9', name: 'AVL 树的旋转', chapter: '第6章 图论', courseId: 'c_ds', evidence: [{ type: 'question' }] };
+  const questions = [
+    { id: 'q1', courseId: 'c_ds', homeworkSeq: 1, no: '1.1', kind: 'homework', prompt: '哈夫曼树怎么建？', answer: 'x', steps: [], knowledgeNames: ['哈夫曼树'] },
+    { id: 'q2', courseId: 'c_phy', homeworkSeq: 1, no: '1.2', kind: 'homework', prompt: '物理的题', answer: 'y', steps: [], knowledgeNames: ['哈夫曼树'] },
+    { id: 'q3', courseId: 'c_ds', homeworkSeq: 1, no: '1.3', kind: 'exam', prompt: '考试里的树题', answer: 'z', steps: [], knowledgeNames: ['平衡二叉树'] },
+  ];
+  const picked = selectStyleExamples(questions, nodes, target);
+  assert.deepEqual(picked.map((item) => item.id), ['q1', 'q3'], '同科目里题型对得上的两条补进来，别的科目的 q2 挡掉');
+  assert.equal(picked[0].chapter, '第7章 树', '跨章兜底也要带上这道题自己的章');
+  // 目标点上连作业/考试类证据都没有 → 一条都不补，返回空数组（不硬凑）
+  assert.deepEqual(selectStyleExamples(questions, nodes, { ...target, evidence: [] }), []);
+  // 目标点只在「考试」里出现过 → 作业真题不凑考试点的数，只补考试题
+  const examOnly = selectStyleExamples(questions, nodes, { ...target, evidence: [{ type: 'exam' }] });
+  assert.deepEqual(examOnly.map((item) => item.id), ['q3']);
+});
+
+test('selectStyleExamples：题干截 200 字、steps 只取前 2 步（各截 120 字）', () => {
+  const nodes = [{ id: 'k1', name: '长题干点', chapter: '第3章', courseId: 'c_ds' }];
+  const longStep = '乙'.repeat(200);
+  const questions = [{
+    id: 'q1',
+    courseId: 'c_ds',
+    homeworkSeq: 2,
+    no: '2.3',
+    kind: 'homework',
+    prompt: '甲'.repeat(260),
+    steps: [longStep, longStep, longStep, longStep],
+    knowledgeNames: ['长题干点'],
+  }];
+  const target = { id: 'k9', name: 'x', chapter: '第3章', courseId: 'c_ds', evidence: [] };
+  const picked = selectStyleExamples(questions, nodes, target);
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0].prompt.length, 201, '题干 200 字 + 一个省略号');
+  assert.equal(picked[0].prompt.endsWith('…'), true);
+  assert.equal(picked[0].steps.length, 2, '只取前 2 步，后面两步丢掉');
+  assert.equal(picked[0].steps[0].length, 121, '每步 120 字 + 一个省略号');
+  assert.equal(picked[0].no, '2.3');
+});
+
+test('selectStyleExamples：answer 不得出现在返回值里（防把真题答案抄进干扰项）', () => {
+  const secret = 'ANSWER-MUST-NOT-LEAK-7f3c';
+  const nodes = [{ id: 'k1', name: '目标点', chapter: '第1章', courseId: 'c_ds' }];
+  const questions = [{
+    id: 'q1',
+    courseId: 'c_ds',
+    homeworkSeq: 1,
+    no: '1.1',
+    kind: 'homework',
+    prompt: '随便一道同章题',
+    answer: secret,
+    steps: ['第一步'],
+    knowledgeNames: ['目标点'],
+  }];
+  const target = { id: 'k9', name: '目标点', chapter: '第1章', courseId: 'c_ds', evidence: [] };
+  const picked = selectStyleExamples(questions, nodes, target);
+  assert.equal(picked.length, 0, '同名点自己的题会被 bank 挑走，这里不该再出现');
+  // 换一个不撞 bank 的点名，保证真能选出来，再验字段
+  const other = { ...target, name: '别的点' };
+  const picked2 = selectStyleExamples(questions, nodes, other);
+  assert.equal(picked2.length, 1);
+  assert.ok(!('answer' in picked2[0]), '返回值里不许有 answer 字段');
+  assert.equal(JSON.stringify(picked2).includes(secret), false, 'answer 的内容也不许漏进任何字段');
+});
+
+test('composeLessonMessages：同章样例按格式进 prompt（带「不许照抄」），没有样例时说明按教材口径出题', () => {
+  const point = { id: 'k_demo', title: '向量的秩', explain: '秩是前驱个数。'.repeat(20) };
+  const node = { id: 'k_demo', name: '向量的秩', chapter: '第2章 向量' };
+  const plan = normalizeLessonPlan(makeRawPlan()).plan;
+  const styleExamples = [{
+    id: 'q_9',
+    no: '2.4',
+    homeworkSeq: 2,
+    prompt: '设 a=(1,2,3)，求 a·b 与 a×b。',
+    steps: ['写成坐标', '按定义算'],
+    chapter: '第2章 向量',
+  }];
+  const withExamples = composeLessonMessages({ point, node, plan, styleExamples });
+  const userText = withExamples[1].content;
+  assert.match(userText, /# 同章真题（风格锚/, '要有独立的同章真题段');
+  assert.match(userText, /第 2 次作业 第 2.4 题/, '每条要带作业序号与题号');
+  assert.match(userText, /设 a=\(1,2,3\)/, '题干要进 prompt');
+  assert.match(userText, /不许照抄题干/, '材料里也要写「只学问法、不抄题」');
+  assert.match(withExamples[0].content, /同章真题（风格锚）/, 'system prompt 要有这条硬规则');
+  assert.match(withExamples[0].content, /不许把锚里的数据搬过来/);
+
+  const noExamples = composeLessonMessages({ point, node, plan, styleExamples: [] });
+  assert.match(noExamples[1].content, /本点附近没有可参考的真题，按教材口径出题/);
 });
 
 test('lessonTeachScreens：6 屏摊平成 0~5（b1 两屏 → 0/1，b2 → 2/3，b3 → 4/5）', () => {
