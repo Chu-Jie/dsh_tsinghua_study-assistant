@@ -9,6 +9,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import {
   LEARN_HOST,
@@ -289,6 +290,30 @@ test('exit 21：翻译成 profile-locked 并指名占用者（不再让日志只
   assert.match(result.detail, /\.learn-edge/);
 });
 
+test('portOwnerProfile 的 PowerShell 输出强制 UTF-8（中文 profile 路径不被代码页解成乱码）', async () => {
+  const profileDir = 'D:\\study-data\\.learn-edge';
+  let scriptText = '';
+  const browser = createLearnBrowser({
+    profileDir,
+    edgePath: 'C:\\fake\\msedge.exe',
+    logger: silentLogger,
+    cdpFetch: async (url) => (url.endsWith('/json/version') && url.includes(':9333')
+      ? fakeJsonResponse({ webSocketDebuggerUrl: 'ws://127.0.0.1:9333/devtools/browser/x' })
+      : fakeJsonResponse(null)),
+    runSyncRead: (file, args) => {
+      const i = args.indexOf('-File');
+      scriptText = fs.readFileSync(args[i + 1], 'utf8');
+      return { stdout: `99991\t"C:\\msedge.exe" --remote-debugging-port=9333 --user-data-dir=${profileDir}\n` };
+    },
+    spawnImpl: () => fakeExitedProcess(0),
+  });
+  const result = await browser.ensureStarted({ headless: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.reused, true);
+  assert.match(scriptText, /\[Console\]::OutputEncoding\s*=\s*New-Object System\.Text\.UTF8Encoding \$false/,
+    'Windows PowerShell 5.1 的 stdout 默认是 936 代码页，不先钉 UTF-8 中文路径就变乱码');
+});
+
 test('别人的 profile 占着端口：不接管、也不硬上（接管判据只认自己的 profile）', async () => {
   const spawned = [];
   const browser = createLearnBrowser({
@@ -383,4 +408,3 @@ test('silentRelogin：没有 Edge 时明确报 edge-not-found（不抛）', asyn
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'edge-not-found');
 });
-
