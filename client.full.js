@@ -16369,6 +16369,58 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
     /** 模型下拉的初值：与后端 `ASSISTANT_MODEL_DEFAULT` / `MAGPIE_MODEL` 是同一个字符串。 */
     const FOCUS_CHAT_MODEL_DEFAULT = 'group/wb';
 
+    // ── 学习助手右栏「记住上次模型」（2026-12-16 m07645）：全局一条，存浏览器 localStorage ──
+    // 根因：FocusChatPanel 是条件渲染的，收起右栏 / 离开专注 / 切页签都会卸载它，模型只放在组件
+    // state 里就每次都回到 group/wb。这里把「用户上次选的模型」落盘，重新挂载时读回来；读不到 / 读坏
+    // 一律回默认，绝不抛错。
+    const ASSISTANT_MODEL_MEMORY_KEY = 'sa_assistant_model';   // 与 sa_kp_last_position 同风格
+    const ASSISTANT_MODEL_MEMORY_VERSION = 1;
+    const ASSISTANT_MODEL_ID_PATTERN = /^[A-Za-z0-9._:/-]+$/;  // 与 api.js ASSISTANT_MODEL_PATTERN 同规则
+    const ASSISTANT_MODEL_ID_MAX = 64;
+
+    /** 模型 id 是否合法：非空字符串、≤64 字符、只含安全字符（与后端同一套规则）。 */
+    function isValidAssistantModelId(id) {
+      return typeof id === 'string' && id.length > 0 && id.length <= ASSISTANT_MODEL_ID_MAX
+        && ASSISTANT_MODEL_ID_PATTERN.test(id);
+    }
+
+    /** 读记忆：读不到 / 版本不对 / 格式非法 → null（绝不抛）。storage 可注入，便于测试。 */
+    function readAssistantModelMemory(storage) {
+      try {
+        const target = storage === undefined ? safeLocalStorage() : storage;
+        if (target === null || target === undefined || typeof target.getItem !== 'function') return null;
+        const raw = target.getItem(ASSISTANT_MODEL_MEMORY_KEY);
+        if (typeof raw !== 'string' || raw === '') return null;
+        const parsed = JSON.parse(raw);
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        if (parsed.v !== ASSISTANT_MODEL_MEMORY_VERSION) return null;
+        if (!isValidAssistantModelId(parsed.id)) return null;
+        return parsed.id;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    /** 写记忆：{v:1,id,at}；storage 为 null 或写入抛错 → 静默返回 false。 */
+    function writeAssistantModelMemory(id, storage, now) {
+      if (!isValidAssistantModelId(id)) return false;
+      const target = storage === undefined ? safeLocalStorage() : storage;
+      if (target === null || target === undefined || typeof target.setItem !== 'function') return false;
+      const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+      try {
+        target.setItem(ASSISTANT_MODEL_MEMORY_KEY, JSON.stringify({ v: ASSISTANT_MODEL_MEMORY_VERSION, id, at }));
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    /** 决定初值：记忆里的 id 合法就返回它，否则返回 fallback（缺省为默认模型）。 */
+    function pickAssistantModelId(saved, fallback) {
+      const fb = typeof fallback === 'string' && fallback !== '' ? fallback : FOCUS_CHAT_MODEL_DEFAULT;
+      return isValidAssistantModelId(saved) ? saved : fb;
+    }
+
     /**
      * 把 `/assistant/models` 的返回归一成下拉选项。
      *
@@ -16693,8 +16745,9 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const [messages, setMessages] = useState([]);
       const [busy, setBusy] = useState(false);
       const [failure, setFailure] = useState('');
-      // 模型：选中值随每次 /assistant/reply 发出去（后端只做类型/长度校验，非法回退默认）
-      const [model, setModel] = useState(FOCUS_CHAT_MODEL_DEFAULT);
+      // 模型：选中值随每次 /assistant/reply 发出去（后端只做类型/长度校验，非法回退默认）。
+      // 初值取 localStorage 里记住的上次选择，读不到/读坏就回默认（2026-12-16 m07645）。
+      const [model, setModel] = useState(() => pickAssistantModelId(readAssistantModelMemory(), FOCUS_CHAT_MODEL_DEFAULT));
       const [models, setModels] = useState(() => [{ id: FOCUS_CHAT_MODEL_DEFAULT, owned_by: '' }]);
       const [modelsNote, setModelsNote] = useState('');
       // 多会话（复用 v2-C 那套接口）：conversationId 带进请求才会落盘
@@ -17433,6 +17486,9 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         }
       };
 
+      /** 选模型：先写 localStorage 记忆，再切当前值（写不进去就静默跳过，界面照常切换）。 */
+      const chooseModel = (id) => { writeAssistantModelMemory(id); setModel(id); };
+
       /**
        * 分段切换（卡 4.3）：回聊天只切视图；去上课——已经有课就接着上，
        * 有「正在学的知识点」就直接为它开课，都没有就出选点列表。
@@ -17522,10 +17578,16 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
               'data-sa-model': item.id,
               'data-active': item.id === model ? 'true' : 'false',
               'aria-selected': item.id === model ? 'true' : 'false',
-              onClick: () => { setModel(item.id); setModelOpen(false); setModelQuery(''); },
+              onClick: () => { chooseModel(item.id); setModelOpen(false); setModelQuery(''); },
             },
               h('span', { className: 'sa-fh-check' }, item.id === model ? '✓' : ''),
-              h('span', { className: 'sa-fh-pop-text' }, item.id))),
+              h('span', { className: 'sa-fh-pop-text' }, item.id),
+              item.missing === true
+                ? h('span', {
+                    className: 'sa-fh-missing',
+                    style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto', whiteSpace: 'nowrap' },
+                  }, '不在网关清单（仍会尝试）')
+                : null)),
           ),
           // 会话浮层：顶部「新会话」一行，其余每项两行（标题 + 条数/相对时间）
           h('div', {
@@ -19310,6 +19372,13 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           advance: advancePomodoroTimeline,
           title: clockTitleText,
           flashSequence: titleFlashSequence,
+        },
+        // 学习助手右栏「记住上次模型」（2026-12-16）：读写/取值三个纯函数交给测试，不必起浏览器。
+        assistantModel: {
+          read: readAssistantModelMemory,
+          write: writeAssistantModelMemory,
+          pick: pickAssistantModelId,
+          KEY: ASSISTANT_MODEL_MEMORY_KEY,
         },
         // 崩溃兜底（2026-12-08）：错误边界本体交给测试 ——
         // 崩溃页的「重试 / 复制错误信息」不必靠截图或起浏览器才验得了。
