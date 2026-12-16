@@ -5783,4 +5783,172 @@ test('学习时钟P0：源码里四件能力都有真实实现（不是注释里
   assert.ok(!src.includes('new Notification'), '不许申请/弹系统通知');
 });
 
+// ── 学习助手「记住上次模型」（2026-12-16 m07645）：全局一条，存 localStorage ──
 
+test('助手模型记忆：空存储 → read 为 null、pick 回默认 group/wb', () => {
+  const { read, pick, KEY } = statefulClient().half.DESCRIPTORS.internals.assistantModel;
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); } };
+  assert.equal(KEY, 'sa_assistant_model', '键名与 sa_kp_last_position 同风格（下划线）');
+  assert.equal(read(storage), null, '空存储读不到记忆');
+  assert.equal(pick(read(storage), 'group/wb'), 'group/wb', '空存储初值回默认');
+  assert.equal(pick(null), 'group/wb', '不传 fallback 也回默认');
+});
+
+test('助手模型记忆：写入后读回 id 一致，载荷 v 为 1、at 为数字', () => {
+  const { read, write, KEY } = statefulClient().half.DESCRIPTORS.internals.assistantModel;
+  const mem = {};
+  const storage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+  assert.equal(write('group/v4.1-pro', storage, 1700000000000), true, '写入成功返回 true');
+  assert.equal(read(storage), 'group/v4.1-pro', '读回的 id 与写入一致');
+  const saved = JSON.parse(mem[KEY]);
+  assert.equal(saved.v, 1, '版本号为 1');
+  assert.equal(saved.id, 'group/v4.1-pro');
+  assert.equal(typeof saved.at, 'number', 'at 是数字时间戳');
+  assert.equal(saved.at, 1700000000000, '传了 now 就用它');
+});
+
+test('助手模型记忆：坏 JSON / 版本 2 / 超 64 字符 / 含空格 → read 回 null、pick 回默认', () => {
+  const { read, pick, KEY } = statefulClient().half.DESCRIPTORS.internals.assistantModel;
+  const bad = [
+    ['坏 JSON', '{not json'],
+    ['版本 2', JSON.stringify({ v: 2, id: 'group/wb', at: 1 })],
+    ['超 64 字符', JSON.stringify({ v: 1, id: `group/${'x'.repeat(60)}`, at: 1 })],
+    ['含空格', JSON.stringify({ v: 1, id: 'group/ wb', at: 1 })],
+    ['空 id', JSON.stringify({ v: 1, id: '', at: 1 })],
+    ['非字符串 id', JSON.stringify({ v: 1, id: 123, at: 1 })],
+    ['数组载荷', JSON.stringify(['group/wb'])],
+  ];
+  for (const [label, raw] of bad) {
+    const storage = { getItem: (k) => (k === KEY ? raw : null), setItem: () => {} };
+    assert.equal(read(storage), null, `${label}：read 必须是 null`);
+    assert.equal(pick(read(storage), 'group/wb'), 'group/wb', `${label}：pick 回默认`);
+  }
+});
+
+test('助手模型记忆：storage 为 null → read 为 null、write 为 false，且不抛', () => {
+  const { read, write } = statefulClient().half.DESCRIPTORS.internals.assistantModel;
+  assert.equal(read(null), null, 'null storage 不抛、返回 null');
+  assert.equal(write('group/wb', null, 1), false, 'null storage 写不进、返回 false');
+  const throwing = { getItem: () => { throw new Error('SecurityError'); } };
+  assert.equal(read(throwing), null, 'getItem 抛错也吞掉，返回 null');
+});
+
+test('助手模型记忆：setItem 抛错时 write 返回 false 且不抛', () => {
+  const { write } = statefulClient().half.DESCRIPTORS.internals.assistantModel;
+  const storage = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } };
+  assert.equal(write('group/wb', storage, 1), false, '写入抛错被吞掉，返回 false');
+});
+
+test('助手模型记忆：初值从 localStorage 读回；不在清单里的模型补在首位并标注（仍可点）', () => {
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { mem.set(k, String(v)); },
+  };
+  mem.set('sa_assistant_model', JSON.stringify({ v: 1, id: 'group/custom', at: 123 }));
+  const probe = statefulClient({ localStorage: storage });
+  const chat = probe.half.DESCRIPTORS.internals.focusChat;
+  probe.begin();
+  const nodes = probe.flat(chat.panel({ onHide: () => {}, buildContext: () => ({ studyMode: true }) }));
+  const chip = nodes.find((n) => n.props?.['data-sa-chip'] === 'model');
+  assert.ok(JSON.stringify(chip).includes('group/custom'), '模型胶囊显示记忆里的模型');
+  const items = nodes.filter((n) => n.props?.['data-sa-model'] !== undefined);
+  assert.deepEqual(items.map((n) => n.props['data-sa-model']), ['group/custom', 'group/wb'], '不在清单的模型插到首位，其余清单跟在后面');
+  assert.equal(items[0].props['data-active'], 'true', '失效模型仍是当前选中项');
+  assert.ok(JSON.stringify(items[0]).includes('不在网关清单（仍会尝试）'), '只在 missing 项上渲染标注');
+  assert.ok(!JSON.stringify(items[1]).includes('不在网关清单'), '清单里的正常项不带标注');
+  // 点另一项：先把选择写进 localStorage，再切当前值
+  items[1].props.onClick();
+  probe.begin();
+  const saved = JSON.parse(mem.get('sa_assistant_model'));
+  assert.equal(saved.v, 1);
+  assert.equal(saved.id, 'group/wb', '选择时先写记忆');
+  assert.equal(typeof saved.at, 'number');
+  const after = probe.flat(chat.panel({ onHide: () => {}, buildContext: () => ({ studyMode: true }) }));
+  assert.ok(JSON.stringify(after.find((n) => n.props?.['data-sa-chip'] === 'model')).includes('group/wb'), '当前值也跟着切');
+});
+
+test('P0 视觉层级与控件系统：令牌 / 变体类 / 焦点 / 动效 / 特例归并 / 打印', () => {
+  const source = fs.readFileSync(CLIENT_FILE, 'utf8');
+  const cssAt = source.indexOf('const CSS = `');
+  const cssOpen = source.indexOf('`', cssAt);
+  const cssClose = source.indexOf('`', cssOpen + 1);
+  const css = source.slice(cssOpen + 1, cssClose);
+  const cssRule = (sel) => {
+    const i = css.indexOf(sel + '{');
+    if (i === -1) return '';
+    const j = css.indexOf('}', i);
+    return css.slice(i, j + 1);
+  };
+  // §8-1 令牌：间距七档 / 圆角三档 / 字号六档 / 控件三档
+  for (const token of [
+    '--sa-space-1:', '--sa-space-2:', '--sa-space-3:', '--sa-space-4:', '--sa-space-5:', '--sa-space-6:', '--sa-space-7:',
+    '--sa-r1:', '--sa-r2:', '--sa-r3:',
+    '--sa-fs-t1:', '--sa-fs-t2:', '--sa-fs-t3:', '--sa-fs-t4:', '--sa-fs-t5:', '--sa-fs-t6:',
+    '--sa-ctl-h-sm:', '--sa-ctl-h-md:', '--sa-ctl-h-lg:',
+    '--sa-ctl-px-sm:', '--sa-ctl-px-md:', '--sa-ctl-px-lg:',
+  ]) {
+    assert.ok(css.includes(token), '缺少令牌 ' + token);
+  }
+  // §8-2 四种按钮变体类都定义；primary 用主色实底 + 对比前景
+  for (const sel of ['.sa-btn.sm', '.sa-btn.lg', '.sa-btn.ghost', '.sa-btn.danger']) {
+    assert.ok(cssRule(sel) !== '', '缺少变体类规则 ' + sel);
+  }
+  assert.ok(cssRule('.sa-btn.danger').includes('color-mix(in srgb,var(--dsw-alias-state-error-primary) 85%,var(--dsw-alias-label-primary))'), '危险按钮用主题红与前景混色，浅深两套都过 4.5:1');
+  assert.ok(cssRule('.sa-btn').includes('height:var(--sa-ctl-h-md)'), '默认按钮吃 md 高度令牌');
+  assert.ok(cssRule('.sa-btn').includes('font-size:var(--sa-fs-t2)'), '默认按钮吃 t2 字号令牌');
+  assert.ok(cssRule('.sa-btn.sm').includes('height:var(--sa-ctl-h-sm)'), 'sm 高度 28');
+  assert.ok(cssRule('.sa-btn.sm').includes('font-size:var(--sa-fs-t1)'), 'sm 字号 12');
+  assert.ok(cssRule('.sa-btn.lg').includes('height:var(--sa-ctl-h-lg)'), 'lg 高度 44');
+  assert.ok(cssRule('.sa-btn.lg').includes('font-size:var(--sa-fs-t3)'), 'lg 字号 16');
+  const primary = cssRule('.sa-btn.primary');
+  assert.ok(primary.includes('background-color:var(--dsw-alias-brand-primary)'), '主按钮底色用主题主色');
+  assert.ok(primary.includes('color:var(--dsw-alias-bg-layer-1)'), '主按钮前景与底色层互换，保证对比');
+  assert.ok(primary.includes('border-color:var(--dsw-alias-brand-primary)'), '主按钮保留主色描边');
+  assert.ok(!/\.sa-btn\.primary\{background:var\(--dsw-alias-brand-primary\)/.test(css), '主按钮不得回退成会黑底黑字的 background 简写');
+  // 状态：hover 不投影不抬升，active 可下沉 1px，disabled 无 hover
+  assert.ok(!/\.sa-btn:hover[^{]*\{[^}]*box-shadow/.test(css), '按钮 hover 不得加投影');
+  assert.ok(!/\.sa-btn:hover[^{]*\{[^}]*translateY\(-/.test(css), '按钮 hover 不得悬停抬升');
+  assert.ok(css.includes('.sa-btn:disabled') || css.includes('.sa-btn.disabled'), '要有 disabled 态');
+  assert.ok(css.includes('.sa-btn:focus-visible{outline:2px solid var(--sa-focus-ring);outline-offset:2px}'), '按钮聚焦 2px 外环');
+  // §8-3 :focus-visible + outline-offset（输入框同 T2）
+  assert.ok(css.includes('.sa-input:focus-visible'), '输入框要有 focus-visible 规则');
+  assert.ok(/\.sa-input:focus-visible[^{]*\{[^}]*outline-offset:2px/.test(css), '输入框焦点环 offset 2px');
+  const baseFocusAt = css.indexOf('.sa-input:focus-visible,.sa-input:focus,');
+  assert.ok(baseFocusAt !== -1 && !css.slice(baseFocusAt, css.indexOf('}', baseFocusAt)).includes('box-shadow'), '输入框基础焦点不得用 box-shadow 发光');
+  assert.ok(cssRule('.sa-input').includes('height:var(--sa-ctl-h-md)'), '输入框吃 md 高度');
+  assert.ok(cssRule('.sa-input').includes('padding:0 var(--sa-space-3)') || cssRule('.sa-input').includes('var(--sa-ctl-px-md)'), '输入框走 md 水平内边距');
+  assert.ok(css.includes('textarea.sa-input{') && css.includes('min-height:calc(1.5em * 3 + var(--sa-space-2) * 2)'), 'textarea 最小高度 = 三行 + 上下 8px');
+  // T4 六处写死尺寸已删，改为 sm 修饰类 / 28×28 纯图标
+  for (const old of ['.sa-lecture-links .sa-btn{', '.sa-read-size .sa-btn{', '.sa-assist-actions .sa-btn{', '.sa-focus-chat-actions .sa-btn{']) {
+    assert.equal(css.includes(old), false, '写死尺寸的旧规则应已删除：' + old);
+  }
+  assert.ok(source.includes('sa-btn sm'), 'JSX 中应出现 sm 修饰类');
+  assert.ok(source.includes('sa-btn sm primary'), '发送按钮用 sm 修饰类');
+  assert.ok(source.includes('sa-btn sm sa-lecture-history-toggle'), '讲义历史按钮用 sm 修饰类');
+  assert.ok(cssRule('.sa-asst-item-acts .sa-btn').includes('height:var(--sa-ctl-h-sm)'), '会话列表小按钮归入 sm 令牌高度');
+  assert.ok(cssRule('.sa-assist-proposal .sa-btn').includes('font-size:var(--sa-fs-t1)'), '提案小按钮归入 t1 字号');
+  const fhMore = cssRule('.sa-fh-more');
+  assert.ok(fhMore.includes('width:var(--sa-ctl-h-sm)') && fhMore.includes('height:var(--sa-ctl-h-sm)'), 'sa-fh-more 归入 sm 纯图标 28×28');
+  const arrow = cssRule('.sa-compact-arrow-btn');
+  assert.ok(arrow.includes('width:var(--sa-ctl-h-sm)') && arrow.includes('height:var(--sa-ctl-h-sm)'), 'sa-compact-arrow-btn 归入 sm 纯图标 28×28');
+  // §8-5 防回退：.sa-btn 不得再出现 height:22px
+  assert.equal(/\.sa-btn\{[^}]*height:22px/.test(css), false, '.sa-btn 不得写死 height:22px');
+  assert.equal(/\.sa-asst-item-acts \.sa-btn\{[^}]*height:22px/.test(css), false, '小按钮不得写死 height:22px');
+  // §8-4 prefers-reduced-motion 统一块在 CSS 末尾
+  assert.ok(/@media \(prefers-reduced-motion: reduce\)\{[\s\S]*animation-duration:\.01ms!important[\s\S]*transition-duration:\.01ms!important[\s\S]*scroll-behavior:auto!important/.test(css), '末尾统一零动效块');
+  const tailCss = css.slice(-2600);
+  assert.ok(tailCss.includes('@media (prefers-reduced-motion: reduce)'), '零动效块在 CSS 末尾');
+  // T7 打印补缺
+  assert.ok(css.includes('.sa-btn{display:none!important}'), '打印隐藏按钮');
+  assert.ok(css.includes('animation:none!important') && css.includes('background:#fff!important;color:#000!important'), '打印白底深字并关动画');
+  // T4 例外注释存在
+  assert.ok((css.match(/例外：见卡 §5 T4/g) || []).length >= 10, '例外规则必须带注释标注');
+  // T5 普通 UI 字号不再出现被禁的裸 px（除注释与锁定例外行）
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/\.sa-btn\{[^}]*font-size:(11|13|13\.5|15|17|18|19|22|28)px/.test(cssNoComments) ||
+    /\.sa-tab\{[^}]*font-size:14px/.test(cssNoComments), false, '普通 UI 不得再写裸字号 px');
+  assert.ok(cssRule('.sa-card h3').includes('font-size:var(--sa-fs-t4)'), '卡片标题 19→t4(20)');
+  assert.ok(cssRule('.sa-head h2').includes('font-size:var(--sa-fs-t5)'), '页头标题 22→t5(24)');
+});
