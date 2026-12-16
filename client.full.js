@@ -3742,6 +3742,7 @@ body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][da
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-dg-node,
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-goal,
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-head,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-retell,
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-foot{border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-visual,
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-les-ask{border-left-color:var(--dsw-alias-brand-primary)}
@@ -3797,6 +3798,10 @@ body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][da
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-card.sa-node-detail>.sa-dock:first-child>h3.sa-detail-title,
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-section-title{color:var(--sa-eye-fg)}
 .sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-reading .sa-section-title{border-top-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+/* ⑤-1b 详情卡标题下那条分隔线（基线挂在 .sa-node-detail 的首个子工具行上）：护眼下它的边色仍是宿主冷灰，
+   和上面分节标题那条上边线不是同一个色 —— 这里收成同一条 18% 暖色，两条线才一致。
+   证据：第 7 轮逐条核查护眼审计的 C1/C2 时发现的唯一真缺口，其余 48 条全是脚本局限或故意不改。 */
+.sa-reader-pane[data-study-mode="true"][data-eye-care="true"] .sa-node-detail>.sa-dock:first-child{border-bottom-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
 /* ⑤-2 左栏：退出区、批注停靠、高光索引、AI 材料导出 */
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-study-footer,
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-ai-export,
@@ -3880,6 +3885,13 @@ body[data-ds-dark-theme] .sa-root:has(.sa-reader-pane[data-study-mode="true"][da
 .sa-reader-pane[data-focus-reader="true"]{position:fixed;inset:0;z-index:2147483000;display:block;height:100%;overflow:auto;overscroll-behavior:contain;--sa-focus-paper:var(--dsw-static-neutral-bluish-00, #fff);--sa-focus-paper-base:#fff;background-color:var(--sa-focus-paper);background-image:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1));padding:18px 18px 18px 212px;box-sizing:border-box;border-radius:var(--dsw-radius-sm)}
 .sa-root:has(.sa-reader-pane[data-focus-reader="true"]){z-index:2147483000}
 body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-paper:var(--dsw-static-neutral-bluish-875, #232324);--sa-focus-paper-base:#232324}
+/* 第 8 轮（2026-12-13，用户截图实测）：讲义里的图是位图，白底是图片自己的像素，CSS 改不掉。
+   深色主题下它就是暖黑纸上一块纯白板（实测纯白占 84%），刺眼且和护眼纸色不搭。
+   只能整体压暗 + 走一点暖调，让它读作「一张衬纸」而不是「一个洞」：
+   实测白底变成暖纸色、表头灰仍可辨、黄高亮仍是黄的、图内文字对比度仍约 12:1。
+   只挂深色主题 —— 浅色主题下纸本身就是白的，压暗反而更脏。
+   图的 border 与 background 是内联样式（:11548-11550），压不过，所以不动它们，只用 filter。 */
+body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(.25)}
 .sa-root:has(.sa-reader-pane[data-focus-reader="true"])>.sa-body{overflow:hidden}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"])>.sa-body{overflow:hidden}
 /* 学习模式是全屏 fixed 层（z-index 2147483000），而助手浮层只有 absolute/z-index 40，
@@ -4061,6 +4073,35 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
   background:var(--sa-eye-fg);color:var(--sa-eye-bg);border-color:var(--sa-eye-fg)}
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-btn + .sa-clock-btn{
   background:transparent;color:var(--sa-eye-fg);border-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+
+/* ⑥ 第 6 轮（2026-12-13）：左栏竖条护眼收口 —— 补第 3 轮「5) 护眼」漏掉的五处。
+   第 3 轮只把竖条里的按钮收了（上面 5) 那七条），但竖条容器与三个分组卡自身的文字色、右缘描边都没动：
+   护眼下标题「电荷」与 00:00 计时数字仍是宿主冷灰，竖条与讲义之间那条竖缝也是冷灰。
+   另外第 3/4 轮那两条覆盖的特异度太高（0,7,0 / 0,6,0），把基线里的番茄钟「学习中」绿色
+   与所有按钮的 hover 底色一起压掉了 —— 这两处是前几轮自己引入的回归，这里一并按回去。
+   根因：竖条的 color 与 border-right 写的是宿主令牌，而第 1 轮给阅读面的那条「后代全部继承」通配
+   只挂在 .sa-reader-pane 上 —— 竖条不在阅读面里，够不到。
+   这里**故意不用通配**：给竖条整棵子树加继承会把高光索引的三色徽标一起抹成暖灰。
+   改成「容器一个 color 兜底 + 逐条点名」，徽标与状态色各自保住自己的 color。 */
+/* ⑥-1 容器兜底：竖条自身文字色（标题、字号读数这些没有自己 color 的后代靠继承）+ 右缘描边 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header{
+  color:var(--sa-eye-fg);border-right-color:color-mix(in srgb,var(--sa-eye-fg) 18%,transparent)}
+/* ⑥-2 三个分组卡：文字色跟纸墨走（基线 :3936 / :3953 / :4009 写的是宿主 label-secondary / label-tertiary；
+       计时数字没有自己的 color，就是从这里继承的，所以它是这一条最显眼的效果） */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-study-slot{color:var(--sa-eye-fg)}
+/* ⑥-3 状态色必须赢：第 4 轮那条「次要文字收成 65% 暖混色」把番茄钟「学习中」的绿色也一起收了
+       （它 0,6,0 高过基线 :3982 的 0,2,0）。这里把绿色按回去。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-phase[data-phase="studying"]{color:var(--dsw-alias-state-success-primary)}
+/* ⑥-4 hover 反馈补回来：第 3 轮那条 background:transparent 是 0,7,0，把全局 :3267 的 hover 底色（0,2,0）
+       与基线 :4020 / :4045（0,3,0 / 0,4,0）全压掉了 —— 护眼下竖条里所有按钮按上去都没有反应。
+       主操作保持反色（只是略淡一点），其余一律 8% 暖底；已选中的 .primary 档从 16% 抬到 22%，别让 hover 反而变淡。 */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn:not(.sa-clock-btn):not(.sa-pager-btn):not(.primary):hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.primary:hover{background:color-mix(in srgb,var(--sa-eye-fg) 22%,transparent)}
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.sa-clock-btn:hover,
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-btn.sa-pager-btn:hover{
+  background:color-mix(in srgb,var(--sa-eye-fg) 82%,var(--sa-eye-bg));border-color:color-mix(in srgb,var(--sa-eye-fg) 82%,var(--sa-eye-bg))}
+/* 「归零」是计时行里第二颗同类名按钮，保持次级 hover（必须写在上面那条之后：两者同为 0,8,0，靠源码顺序决胜） */
+.sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-focus-header .sa-clock-btn + .sa-clock-btn:hover{background:color-mix(in srgb,var(--sa-eye-fg) 8%,transparent)}
 
 /* 6) 讲义区顶部的工具按钮全部退成描边，把视觉重心让给正文（不折叠：这些都是核心动作） */
 .sa-reader-pane .sa-dock .sa-btn:not(.primary){
@@ -13041,6 +13082,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         { id: '25-5', label: '25/5', studySec: 25 * 60, breakSec: 5 * 60 },
         { id: '50-10', label: '50/10', studySec: 50 * 60, breakSec: 10 * 60 },
       ];
+
       const readLocalStorage = (key, fallback) => {
         try {
           const ls = typeof localStorage !== 'undefined' ? localStorage : (typeof window !== 'undefined' ? window.localStorage : null);
@@ -13076,6 +13118,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       const durationAnchorRef = useRef(null); // 当前学习段的起点时间戳（ms），null=未开始
       const durationSigRef = useRef(null); // 当前学习段的落点签名 {scopeType,courseId,nodeId,path,chapterNo}
       const durationActiveSecRef = useRef(0); // 当前学习段的「有效学习秒」（暂停不计，休息段不累加）
+      // 学习时钟 P0（2026-12-15）：番茄改走绝对 deadline，后台/休眠回前台按墙钟一次补齐。
+      const pomodoroDeadlineRef = useRef(null); // 当前相位的绝对结束时间戳（ms），null=不在跑
+      const pomodoroLastTickRef = useRef(null); // 上次结算的墙钟点（ms）；暂停/换相时重置
+      const pomodoroPhaseRef = useRef('idle'); // 相位镜像：interval/visibilitychange 闭包要读最新值
+      const titleFlashUntilRef = useRef(0); // 标题闪烁期间的时间戳上界；期间标题 effect 不覆盖它
+      const baseTitleRef = useRef(null); // 倒计时前的 document.title，停止/退出时原样恢复
+      useEffect(() => { pomodoroPhaseRef.current = pomodoroPhase; }, [pomodoroPhase]);
 
       // 拉「今日累计分钟」（只读；GET /study-log/duration?date=）。
       const refreshTodayMinutes = async () => {
@@ -13145,7 +13194,12 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
       // 进入学习模式时拉一次今日累计；退出学习模式时把未落的学习段落掉（≥5s 才落）。
       useEffect(() => {
         if (focusReading) { refreshTodayMinutes(); }
-        else { flushDurationSegment(); setStopwatchRunning(false); setPomodoroRunning(false); }
+        else {
+          flushDurationSegment(); setStopwatchRunning(false); setPomodoroRunning(false);
+          // 退出学习模式：作废 deadline，并把 document.title 恢复成进学习模式前的样子。
+          pomodoroDeadlineRef.current = null; pomodoroLastTickRef.current = null;
+          try { if (baseTitleRef.current !== null && typeof document !== 'undefined') document.title = baseTitleRef.current; } catch (error) { /* 忽略 */ }
+        }
         return () => { /* 卸载不额外处理 */ };
       }, [focusReading]);
 
@@ -13163,34 +13217,66 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         return () => window.clearInterval(id);
       }, [stopwatchRunning, clockMode]);
 
-      // 番茄推进：studying 阶段递减 remain；到 0 → 落一条学习时长 → 转 break；break 到 0 → 回 studying。
+      // 番茄推进（P0，2026-12-15）：不再「每秒减 1」，改按绝对 deadline 算剩余。
+      // 每 250ms 与 visibilitychange 回前台都走同一条 advancePomodoroTimeline ——
+      // 后台被节流/休眠时漏掉的 tick 会在回前台时一次补齐，倒计时不会走偏。
       useEffect(() => {
         if (!pomodoroRunning || pomodoroPhase === 'idle') return undefined;
-        const id = window.setInterval(() => {
-          setPomodoroRemain((value) => {
-            if (value > 1) {
-              // studying 且在跑 → 记这一秒有效学习（休息段不累加）
-              if (pomodoroPhase === 'studying') durationActiveSecRef.current += 1;
-              return value - 1;
-            }
-            // 到点
-            if (pomodoroPhase === 'studying') {
+        const now0 = Date.now();
+        if (pomodoroDeadlineRef.current === null) {
+          // 开始/暂停后恢复：以「当前剩余秒」重新定 deadline，并给 studying 段重开一个计时段。
+          pomodoroDeadlineRef.current = now0 + Math.max(0, pomodoroRemain) * 1000;
+          pomodoroLastTickRef.current = now0;
+          if (pomodoroPhaseRef.current === 'studying') {
+            durationAnchorRef.current = now0;
+            durationActiveSecRef.current = 0;
+            durationSigRef.current = currentDurationSignature();
+          }
+        }
+        const settle = (nowMs) => {
+          const out = advancePomodoroTimeline({
+            phase: pomodoroPhaseRef.current,
+            deadlineMs: pomodoroDeadlineRef.current,
+            lastTickMs: pomodoroLastTickRef.current,
+            nowMs,
+            studySec: pomodoroPreset.studySec,
+            breakSec: pomodoroPreset.breakSec,
+          });
+          pomodoroDeadlineRef.current = out.deadlineMs;
+          pomodoroLastTickRef.current = out.lastTickMs;
+          pomodoroPhaseRef.current = out.phase;
+          for (const event of out.events) {
+            if (event.type === 'flush') {
+              // studying 段结束：有效秒 = 整段（没记的整秒一次补上，休息时间不进来）。
+              durationActiveSecRef.current += event.seconds;
               flushDurationSegment({ mode: 'pomodoro' });
-              setPomodoroPhase('break');
-              return pomodoroPreset.breakSec;
-            }
-            if (pomodoroPhase === 'break') {
-              // 休息结束 → 自动进下一学习段
-              durationAnchorRef.current = Date.now();
+              flashTitle('⏰ 学习结束');
+            } else if (event.type === 'break-end') {
+              // break 结束：从休息结束那一刻起算新学习段。
+              durationAnchorRef.current = event.endedAt;
               durationActiveSecRef.current = 0;
               durationSigRef.current = currentDurationSignature();
-              setPomodoroPhase('studying');
-              return pomodoroPreset.studySec;
+              flashTitle('⏰ 休息结束');
             }
-            return 0;
-          });
-        }, 1000);
-        return () => window.clearInterval(id);
+          }
+          // 当前 studying 段的尾随有效秒（flush 之后重建的段从这里继续累）。
+          durationActiveSecRef.current += out.studiedSec;
+          setPomodoroPhase(out.phase);
+          setPomodoroRemain(out.remainSec);
+        };
+        const id = window.setInterval(() => settle(Date.now()), 250);
+        const onVisibilityChange = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') settle(Date.now());
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
+        return () => {
+          window.clearInterval(id);
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+          }
+        };
       }, [pomodoroRunning, pomodoroPhase, pomodoroPreset.studySec, pomodoroPreset.breakSec]);
 
       const fmtClock = (totalSec) => {
@@ -13199,6 +13285,42 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
         const ss = s % 60;
         return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
       };
+
+      // 到点闭环（P0）：无声提示 —— 窗口标题闪「⏰ 学习结束」6 次（约 3.6 秒）后恢复倒计时。
+      // 不播放任何音频、不申请通知权限；闪烁期间由 titleFlashUntilRef 挡住倒计时的常规写入。
+      const flashTitle = (message) => {
+        if (typeof document === 'undefined') return;
+        try {
+          const base = baseTitleRef.current !== null ? baseTitleRef.current : (typeof document.title === 'string' ? document.title : '');
+          const sequence = titleFlashSequence(base, message);
+          titleFlashUntilRef.current = Date.now() + sequence.length * 600 + 400;
+          sequence.forEach((text, index) => {
+            setTimeout(() => { try { document.title = text; } catch (error) { /* 忽略 */ } }, index * 600);
+          });
+          setTimeout(() => {
+            try { if (baseTitleRef.current !== null) document.title = baseTitleRef.current; } catch (error) { /* 忽略 */ }
+          }, sequence.length * 600 + 200);
+        } catch (error) { /* 标题不可写：静默 */ }
+      };
+
+      // 倒计时写进 document.title：浏览器标签页/任务栏也能看到剩余时间；停表后原样恢复。
+      useEffect(() => {
+        if (typeof document === 'undefined') return undefined;
+        if (baseTitleRef.current === null && typeof document.title === 'string') baseTitleRef.current = document.title;
+        const next = clockTitleText({
+          mode: clockMode,
+          running: clockMode === 'pomodoro' ? pomodoroRunning : stopwatchRunning,
+          phase: pomodoroPhase,
+          remainSec: pomodoroRemain,
+          stopwatchSec,
+        });
+        if (next !== null && Date.now() < titleFlashUntilRef.current) return undefined;
+        try {
+          if (next === null) { if (baseTitleRef.current !== null) document.title = baseTitleRef.current; }
+          else document.title = next;
+        } catch (error) { /* 忽略 */ }
+        return undefined;
+      }, [clockMode, pomodoroRunning, pomodoroPhase, pomodoroRemain, stopwatchRunning, stopwatchSec]);
 
       useEffect(() => {
         if (!focusReading || typeof window === 'undefined') return;
@@ -15276,9 +15398,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
               h('span', { className: 'sa-clock-phase', 'data-phase': pomodoroPhase }, phaseLabel),
               h('button', { type: 'button', className: 'sa-btn sa-clock-btn', onClick: () => {
                 if (pomodoroPhase === 'idle') {
-                  // 首次启动：进 studying，记学习段起点
-                  durationAnchorRef.current = Date.now();
+                  // 首次启动：进 studying，记学习段起点与绝对 deadline
+                  const startMs = Date.now();
+                  durationAnchorRef.current = startMs;
                   durationSigRef.current = currentDurationSignature();
+                  pomodoroDeadlineRef.current = startMs + pomodoroPreset.studySec * 1000;
+                  pomodoroLastTickRef.current = startMs;
+                  pomodoroPhaseRef.current = 'studying';
                   setPomodoroPhase('studying');
                   setPomodoroRemain(pomodoroPreset.studySec);
                   setPomodoroRunning(true);
@@ -15287,11 +15413,14 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 setPomodoroRunning((value) => {
                   const next = !value;
                   if (!next && pomodoroPhase === 'studying') flushDurationSegment({ mode: 'pomodoro' });
+                  // 暂停即作废 deadline：恢复时按「当前剩余秒」重新定（暂停时间不计入倒计时）。
+                  if (!next) { pomodoroDeadlineRef.current = null; pomodoroLastTickRef.current = null; }
                   return next;
                 });
               } }, running ? '暂停' : '开始'),
               h('button', { type: 'button', className: 'sa-btn sa-clock-btn', title: '重置番茄钟（会把当前学习段落了）', onClick: () => {
                 flushDurationSegment({ mode: 'pomodoro' });
+                pomodoroDeadlineRef.current = null; pomodoroLastTickRef.current = null;
                 setPomodoroRunning(false); setPomodoroPhase('idle'); setPomodoroRemain(pomodoroPreset.studySec);
               } }, '重置'),
             ];
@@ -15507,6 +15636,7 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
                 onClick: () => {
                   // 换档：重置番茄钟并把 remain 设为该档学习时长
                   flushDurationSegment({ mode: 'pomodoro' });
+                  pomodoroDeadlineRef.current = null; pomodoroLastTickRef.current = null;
                   setPomodoroPresetId(preset.id); writeLocalStorage(POMODORO_KEY, preset.id);
                   setPomodoroRunning(false); setPomodoroPhase('idle'); setPomodoroRemain(preset.studySec);
                 },
@@ -19086,6 +19216,74 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
      * 两者是分开写的两个字符串，写错不会报错、只会让这一格永远不被派发。
      * 把它们导出后，测试就能直接断言这种一致性，而不必靠肉眼比对。
      */
+    // ═══ 学习时钟 P0（2026-12-15）：绝对 deadline + 到点闭环 ═══
+    // 纯函数放在工厂作用域（不在组件内）：internals.clockP0 在模块初始化时就要拿到引用，
+    // 组件内部也照样能看见它们（闭包外层）。测试直接调这些函数，不必起浏览器。
+    // 计时口径仍是「有效学习秒」：只有 studying 段计入，break 段与暂停都不计。
+    const POMODORO_PHASES = ['idle', 'studying', 'break'];
+    const clockMmSs = (totalSec) => {
+      const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+      return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+    };
+    /**
+     * 按绝对 deadline 推进番茄时间线：一次调用可跨过任意多相（后台/休眠回来「一次补齐」）。
+     * - remainSec 只由 deadline - now 决定，与 tick 次数无关，所以不会漂移；
+     * - 每个结束的 studying 段给一条 {type:'flush', seconds, endedAt}，seconds 是该段整段
+     *   有效秒（跨过余量时如实记到结束，不少记，也不把越界的休息时间算进来）；
+     * - 每个结束的 break 段给一条 {type:'break-end', endedAt}，调用方据此开新学习段。
+     */
+    const advancePomodoroTimeline = ({ phase, deadlineMs, lastTickMs, nowMs, studySec, breakSec }) => {
+      let cur = POMODORO_PHASES.includes(phase) ? phase : 'idle';
+      let deadline = typeof deadlineMs === 'number' ? deadlineMs : null;
+      let tick = typeof lastTickMs === 'number' ? lastTickMs : nowMs;
+      let segSec = 0;
+      const events = [];
+      let guard = 0;
+      while (deadline !== null && nowMs >= deadline && guard < 128) {
+        guard += 1;
+        if (cur === 'studying') {
+          segSec += Math.floor(Math.max(0, deadline - tick) / 1000);
+          events.push({ type: 'flush', seconds: segSec, endedAt: deadline });
+          segSec = 0;
+          tick = deadline;
+          cur = 'break';
+          deadline = deadline + Math.max(0, Number(breakSec) || 0) * 1000;
+        } else if (cur === 'break') {
+          events.push({ type: 'break-end', endedAt: deadline });
+          tick = deadline;
+          cur = 'studying';
+          deadline = deadline + Math.max(0, Number(studySec) || 0) * 1000;
+        } else break;
+      }
+      if (cur === 'studying' && deadline !== null) {
+        segSec += Math.floor(Math.max(0, Math.min(nowMs, deadline) - tick) / 1000);
+      }
+      return {
+        phase: cur,
+        deadlineMs: deadline,
+        lastTickMs: nowMs,
+        studiedSec: segSec,
+        remainSec: deadline === null ? 0 : Math.max(0, Math.ceil((deadline - nowMs) / 1000)),
+        events,
+      };
+    };
+    // document.title 的倒计时文案；不跑时返回 null（调用方恢复原标题）。
+    const clockTitleText = ({ mode, running, phase, remainSec, stopwatchSec }) => {
+      if (!running) return null;
+      if (mode === 'pomodoro') {
+        const label = phase === 'studying' ? '学习' : phase === 'break' ? '休息' : '待开始';
+        return `${clockMmSs(remainSec)} · ${label} · 学习台`;
+      }
+      return `${clockMmSs(stopwatchSec)} · 正计时 · 学习台`;
+    };
+    // 到点提示：完全无声 —— 只让窗口标题闪「⏰ 学习结束」若干次再恢复。
+    // 用户 2026-12-15 明确「不要声音」，所以不再有任何 WebAudio/Notification 代码。
+    const titleFlashSequence = (baseTitle, message, times = 6) => {
+      const seq = [];
+      for (let index = 0; index < times; index += 1) seq.push(index % 2 === 0 ? message : baseTitle);
+      return seq;
+    };
+
     const DESCRIPTORS = {
       panel: PANEL_ID,
       detailTabId: DETAIL_TAB_ID,
@@ -19106,6 +19304,13 @@ body[data-ds-dark-theme] .sa-reader-pane[data-focus-reader="true"]{--sa-focus-pa
        * —— 否则所谓「防漂移」的测试其实只测了 core.js 自己（本会话修正过这个假测试）。
        */
       internals: {
+        // 学习时钟 P0（2026-12-15）：绝对 deadline 推进、标题倒计时、到点标题闪烁，
+        // 全是纯函数，测试不必起浏览器，也不会发出任何声音。
+        clockP0: {
+          advance: advancePomodoroTimeline,
+          title: clockTitleText,
+          flashSequence: titleFlashSequence,
+        },
         // 崩溃兜底（2026-12-08）：错误边界本体交给测试 ——
         // 崩溃页的「重试 / 复制错误信息」不必靠截图或起浏览器才验得了。
         panelBoundary: PanelBoundary,

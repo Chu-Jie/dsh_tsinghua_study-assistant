@@ -5689,4 +5689,98 @@ test('知识点页挂载：有存档落在存档节点（视图/学科/筛选一
   assert.equal(tree6.some((n) => n.props?.['data-sa-kp-resume'] === true), false, '没有上次位置就不显示胶囊');
 });
 
+// ═══════════════ 学习时钟 P0（2026-12-15）：绝对 deadline + 到点闭环 ═══════════════
+// 这一组只测纯函数（internals.clockP0）：假 React 不跑 useEffect，所以计时语义必须
+// 在「一条输入 → 一条输出」的函数层验，不能靠渲染快照假装验过。
+
+test('学习时钟P0：番茄按绝对 deadline 算剩余，tick 次数不影响（不漂移）', () => {
+  const { advance } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  const t0 = 1_000_000;
+  const base = { phase: 'studying', deadlineMs: t0 + 1500_000, lastTickMs: t0, studySec: 1500, breakSec: 300 };
+  const once = advance({ ...base, nowMs: t0 + 60_000 });
+  const again = advance({ ...base, nowMs: t0 + 60_000 });
+  assert.equal(once.remainSec, 1440, '剩余只由 deadline-now 决定');
+  assert.equal(again.remainSec, once.remainSec, '同样的墙钟点必须得到同样的剩余');
+  assert.equal(once.phase, 'studying');
+  assert.equal(once.studiedSec, 60, '60 秒有效学习');
+  assert.deepEqual([...once.events], [], '没到点就不该有事件');
+  assert.equal(once.deadlineMs, t0 + 1500_000, 'deadline 不随 tick 移动');
+});
+
+test('学习时钟P0：后台/休眠回来一次补齐，跨过休息也不会把休息算成学习', () => {
+  const { advance } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  const t0 = 2_000_000;
+  const out = advance({
+    phase: 'studying', deadlineMs: t0 + 1500_000, lastTickMs: t0,
+    nowMs: t0 + (1500 + 300 + 5) * 1000, studySec: 1500, breakSec: 300,
+  });
+  assert.equal(out.events.length, 2, '一次补齐跨过 study 结束与 break 结束');
+  assert.equal(out.events[0].type, 'flush');
+  assert.equal(out.events[0].seconds, 1500, '学习段整段 1500 秒，休息不计');
+  assert.equal(out.events[0].endedAt, t0 + 1500_000);
+  assert.equal(out.events[1].type, 'break-end');
+  assert.equal(out.phase, 'studying', '休息结束后自动进下一学习段');
+  assert.equal(out.remainSec, 1495);
+  assert.equal(out.studiedSec, 5, '新学习段只累计 5 秒');
+  assert.equal(out.deadlineMs, t0 + (1500 + 300 + 1500) * 1000);
+});
+
+test('学习时钟P0：停在休息段时不累计学习秒，剩余按 deadline 倒推', () => {
+  const { advance } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  const t0 = 3_000_000;
+  const out = advance({
+    phase: 'studying', deadlineMs: t0 + 1500_000, lastTickMs: t0,
+    nowMs: t0 + 1500_000 + 100_000, studySec: 1500, breakSec: 300,
+  });
+  assert.equal(out.phase, 'break');
+  assert.equal(out.events.length, 1);
+  assert.equal(out.events[0].seconds, 1500);
+  assert.equal(out.studiedSec, 0, '休息期间不再累计有效学习秒');
+  assert.equal(out.remainSec, 200, '休息剩 200 秒');
+});
+
+test('学习时钟P0：跨过余量时学习段如实记到结束（不少记也不多记）', () => {
+  const { advance } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  const t0 = 4_000_000;
+  const out = advance({
+    phase: 'studying', deadlineMs: t0 + 1500_000, lastTickMs: t0,
+    nowMs: t0 + 1520_000, studySec: 1500, breakSec: 300,
+  });
+  assert.equal(out.events[0].seconds, 1500, '晚 20 秒回来，也记满 1500 秒，不把越界休息算进来');
+  assert.equal(out.phase, 'break');
+  assert.equal(out.remainSec, 280);
+});
+
+test('学习时钟P0：document.title 文案 = mm:ss + 相位；不跑时返回 null 交给调用方恢复', () => {
+  const { title } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  assert.equal(title({ mode: 'pomodoro', running: true, phase: 'studying', remainSec: 90, stopwatchSec: 0 }), '01:30 · 学习 · 学习台');
+  assert.equal(title({ mode: 'pomodoro', running: true, phase: 'break', remainSec: 5, stopwatchSec: 0 }), '00:05 · 休息 · 学习台');
+  assert.equal(title({ mode: 'stopwatch', running: true, phase: 'idle', remainSec: 0, stopwatchSec: 65 }), '01:05 · 正计时 · 学习台');
+  assert.equal(title({ mode: 'pomodoro', running: false, phase: 'idle', remainSec: 0, stopwatchSec: 0 }), null);
+});
+
+test('学习时钟P0：到点提示是无声标题闪烁（不发声、不申请通知）', () => {
+  const { flashSequence } = statefulClient().half.DESCRIPTORS.internals.clockP0;
+  const seq = flashSequence('01:30 · 学习 · 学习台', '⏰ 学习结束');
+  assert.equal(seq.length, 6, '默认闪 6 格（3 亮 3 暗）');
+  assert.equal(seq[0], '⏰ 学习结束', '先亮提示');
+  assert.equal(seq[1], '01:30 · 学习 · 学习台', '再回到原倒计时，形成闪烁');
+  assert.equal(seq[4], '⏰ 学习结束', '交替规律保持');
+  assert.equal(seq[5], '01:30 · 学习 · 学习台', '偶数格总回到原标题');
+  assert.equal(flashSequence('A', 'B', 0).length, 0, '允许 0 次');
+  assert.deepEqual([...flashSequence('A', 'B', 1)], ['B'], '单次只亮提示');
+});
+
+test('学习时钟P0：源码里四件能力都有真实实现（不是注释里的字），且全程无声', () => {
+  const src = fs.readFileSync(CLIENT_FILE, 'utf8');
+  assert.ok(src.includes("addEventListener('visibilitychange', onVisibilityChange)"), '要监听 visibilitychange');
+  assert.ok(src.includes('document.title = next'), '要把倒计时写进 document.title');
+  assert.ok(src.includes('titleFlashSequence('), '到点要闪标题');
+  assert.ok(src.includes("flashTitle('⏰ 学习结束')") && src.includes("flashTitle('⏰ 休息结束')"), '两个相位结束都要闪');
+  assert.ok(/pomodoroDeadlineRef\.current = now0 \+ Math\.max\(0, pomodoroRemain\) \* 1000/.test(src), '要有绝对 deadline');
+  assert.ok(src.includes('pomodoroDeadlineRef.current = null'), '暂停/重置要作废 deadline');
+  assert.ok(!src.includes('AudioContext') && !src.includes('createOscillator'), '不许有任何发声代码');
+  assert.ok(!src.includes('new Notification'), '不许申请/弹系统通知');
+});
+
 
