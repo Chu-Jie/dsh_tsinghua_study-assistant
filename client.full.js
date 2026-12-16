@@ -3301,7 +3301,7 @@ window.__ModuleLoader__.load({
 
 
 
-.sa-card{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--sa-r3,var(--dsw-radius-lg,12px));padding:var(--sa-space-5);margin-bottom:18px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 2px 8px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}
+.sa-card{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--sa-r3,var(--dsw-radius-lg,12px));padding:var(--sa-space-5);margin-bottom:18px;background:var(--dsw-alias-bg-layer-1)}
 .sa-card h3{margin:0 0 16px;font-size:var(--sa-fs-t4);font-weight:700;line-height:1.5;letter-spacing:.015em;color:var(--dsw-alias-label-primary)}
 .sa-muted{color:var(--dsw-alias-label-secondary)}
 .sa-row{display:flex;align-items:center;gap:10px;padding:var(--sa-space-2) 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
@@ -4282,7 +4282,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
 .sa-assist-head{flex:0 0 auto;display:flex;align-items:center;flex-wrap:nowrap;gap:8px;padding:var(--sa-space-2) var(--sa-space-3);border-bottom:1px solid var(--sa-assist-border);font-size:var(--sa-fs-t2);line-height:1.5;min-width:0}
 .sa-assist-head strong{font-size:var(--sa-fs-t3);font-weight:650;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sa-assist-hint{color:var(--sa-assist-fg-soft);font-size:var(--sa-fs-t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
-.sa-assist-head .sa-btn{width:28px;height:28px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:0;flex:0 0 auto;line-height:1;border-radius:var(--sa-r1,var(--dsw-radius-sm,4px))} /* 例外：旧测试锁定 28px 字面，等同 sm 档 */
+.sa-assist-head .sa-btn{width:var(--sa-ctl-h-sm);height:var(--sa-ctl-h-sm);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:0;flex:0 0 auto;line-height:1;border-radius:var(--sa-r1,var(--dsw-radius-sm,4px))}
 .sa-assist-head .sa-btn svg{display:block;width:16px;height:var(--sa-space-4);pointer-events:none}
 .sa-assist-log{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:var(--sa-space-3);background:var(--sa-assist-surface);scrollbar-gutter:stable}
 .sa-assist-empty{font-size:var(--sa-fs-t2);line-height:1.7}

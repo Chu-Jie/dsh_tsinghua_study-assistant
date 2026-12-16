@@ -439,9 +439,11 @@ test('头部样式：统一 28×28、垂直居中、nowrap，且不写死颜色'
 
     const btnRule = /\.sa-assist-head \.sa-btn\{[^}]*\}/.exec(source);
     assert.ok(btnRule !== null, `${file} 应存在 .sa-assist-head .sa-btn 规则`);
-    for (const token of ['width:28px', 'height:28px', 'box-sizing:border-box', 'display:inline-flex', 'align-items:center', 'justify-content:center']) {
+    for (const token of ['width:var(--sa-ctl-h-sm)', 'height:var(--sa-ctl-h-sm)', 'box-sizing:border-box', 'display:inline-flex', 'align-items:center', 'justify-content:center']) {
       assert.equal(btnRule[0].includes(token), true, `按钮统一尺寸与居中缺少 ${token}`);
     }
+    // 尺寸走 sm 档令牌（28px），不再写死字面：令牌必须存在且等于原值
+    assert.equal(/--sa-ctl-h-sm:28px/.test(source), true, '令牌 --sa-ctl-h-sm 应为 28px，保持头部按钮原尺寸');
 
     const headStyles = source.slice(source.indexOf('.sa-assist-head{'), source.indexOf('.sa-assist-log{'));
     assert.equal(/#[0-9a-fA-F]{3,6}/.test(headStyles), false, '头部样式不许硬编码 hex 颜色');
