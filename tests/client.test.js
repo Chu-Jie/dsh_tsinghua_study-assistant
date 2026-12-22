@@ -3660,7 +3660,7 @@ test('知识点讲义按课程、节和节点精确匹配，正文头部校验�
   assert.equal(pointLecturePreview('',a),null);
 });
 
-test('阅读页优先图文详解，其次严谨版，只有速查时先读原详解，翻页重置版本', async () => {
+test('阅读页有图无图都优先原详解，翻页重置版本', async () => {
   const probe = statefulClient({ fetch: async url => {
     const file = new URL(url, 'https://example.test').searchParams.get('path');
     const [id, version] = file.split('-');
@@ -3689,13 +3689,14 @@ test('阅读页优先图文详解，其次严谨版，只有速查时先读原�
   tree.find(n=>n.props?.className==='sa-reader-pane').props.ref.current = {closest:()=>page,getBoundingClientRect:()=>({top:0})};
   click('进入学习模式'); active('kp:a');
   click('速查讲义'); active('a-B');
-  click('下一知识点'); active('b-A');
+  click('下一知识点'); active('kp:b');
   click('下一知识点'); active('kp:c');
   assert.ok(tree.some(n=>n.type==='button' && n.children.includes('图文详解与批注') && n.props['aria-pressed']));
   click('严谨讲义'); active('c-A');
-  click('上一知识点'); active('b-A');
+  click('上一知识点'); active('kp:b');
   click('下一知识点'); active('kp:c');
-  click('上一知识点'); active('b-A');
+  click('上一知识点'); active('kp:b');
+  click('严谨讲义'); active('b-A');
   click('原详解与批注'); active('kp:b');
   click('上一知识点'); active('kp:a');
 });

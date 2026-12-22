@@ -521,7 +521,7 @@ test('真实链路：带 context 时网关请求体最前面是 system 前缀；
     assert.equal(bodies[1].messages[0].content, '【当前界面】页签=资料；正在读：第3章.pdf 第 12 页');
     assert.deepEqual(bodies[1].messages[1], { role: 'user', content: '这一页怎么读？' });
     assert.equal(bodies[1].model, 'group/wb');
-    assert.equal(bodies[1].max_tokens, 2048);
+    assert.equal(bodies[1].max_tokens, 131072);
     assert.equal(bodies[1].context, undefined, 'context 只归一进 system，不许原样转发给网关');
 
     // 3) 响应与日志仍不含 context 原文

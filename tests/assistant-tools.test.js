@@ -594,6 +594,79 @@ test('runAssistantWithTools：不调工具时只调一次 chat，messages 原样
   assert.equal(inputs[0].temperature, 0.3);
 });
 
+const dsmlRead = '<｜DSML｜function_calls><｜DSML｜invoke name="read_file">'
+  + '<｜DSML｜parameter name="path" string="true">物理/笔记/第一章.md</｜DSML｜parameter>'
+  + '<｜DSML｜parameter name="startLine" string="false">3</｜DSML｜parameter>'
+  + '</｜DSML｜invoke><｜DSML｜invoke name="list_dir"><｜DSML｜parameter name="path" string="true">物理</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>';
+
+test('DSML 多调用经只读工具读取后继续回答，不把标记传回正文', async () => {
+  const {ctx}=await makeFixture();
+  for (const block of [dsmlRead,dsmlRead.replaceAll('｜','|').replaceAll('function_calls','calls')]) {
+    const inputs=[];
+    const result=await runAssistantWithTools({ctx,messages:[],chat:async input=>{
+      inputs.push(input);
+      return {content:inputs.length===1 ? block : '已查阅'};
+    }});
+    assert.equal(result.content,'已查阅');
+    assert.deepEqual(result.toolCallsUsed,['read_file','list_dir']);
+    const [request,read,list]=inputs[1].messages;
+    assert.equal(request.content,null);
+    assert.equal(JSON.parse(request.tool_calls[0].function.arguments).startLine,3);
+    assert.match(read.content,/麦克斯韦/);
+    assert.match(list.content,/笔记/);
+  }
+});
+
+test('DSML 截断、混入正文、未知工具及重复输出均不执行、不显示原文', async () => {
+  const {ctx}=await makeFixture();
+  for(const content of [dsmlRead.slice(0,-3),'示例：'+dsmlRead,dsmlRead.replace('list_dir','write_file')]){
+    let count=0;
+    const result=await runAssistantWithTools({ctx,messages:[],chat:async()=>{count++;return {content}}});
+    assert.equal(count,3);
+    assert.deepEqual(result.toolCallsUsed,[]);
+    assert.doesNotMatch(result.content,/DSML/);
+  }
+});
+
+test('DSML 路径仍受工作区限制，结构化调用优先且不重复执行', async () => {
+  const {ctx}=await makeFixture();
+  for (const native of [false,true]) {
+    let count=0;
+    const result=await runAssistantWithTools({ctx,messages:[],chat:async input=>{
+      if(count++===0)return {content:dsmlRead.replace('物理/笔记/第一章.md','../outside.md'),
+        toolCalls:native?[{name:'list_dir',arguments:'{}'}]:[]};
+      if(!native)assert.match(input.messages[1].content,/不允许/);
+      return {content:'完成'};
+    }});
+    assert.deepEqual(result.toolCallsUsed,native?['list_dir']:['read_file','list_dir']);
+  }
+});
+
+test('达到长度上限时从断点续写，重叠句只保留一次且续写不携带工具',async()=>{
+  const inputs=[];
+  const result=await runAssistantWithTools({messages:[],maxTokens:65536,chat:async input=>{
+    inputs.push(input);
+    return inputs.length===1?{content:'原文开头。接下来计算第二步',finishReason:'length'}:
+      {content:'接下来计算第二步，结果为四。',finishReason:'stop'};
+  }});
+  assert.equal(result.content,'原文开头。接下来计算第二步，结果为四。');
+  assert.equal(inputs.length,2);
+  assert.equal(inputs[1].tools,undefined);
+});
+
+test('部分正文因长度停止时自动扩容一次，只返回完整版本；仍被截断须告知', async () => {
+  for (const complete of [true,false]) {
+    const budgets=[];
+    const answer=await runAssistantWithTools({messages:[],maxTokens:4096,maxRounds:0,chat:async input=>{
+      budgets.push(input.maxTokens);
+      return complete && budgets.length===2 ? {content:'完整两条',finishReason:'stop'} : {content:'因为',finishReason:'length'};
+    }});
+    assert.deepEqual(budgets,[4096,8192]);
+    if(complete) assert.equal(answer.content,'完整两条');
+    else assert.match(answer.content,/未完整生成/);
+  }
+});
+
 test('runAssistantWithTools：工具失败文本回给模型，不中断问答', async () => {
   const { ctx } = await makeFixture();
   const inputs = [];

@@ -289,7 +289,7 @@ test('reply 第二轮带 conversationId：历史以磁盘为准，只把新提�
   }
 });
 
-test('summary 压缩：>30 条触发后，送模型的是 [摘要+近10轮+新提问]，磁盘保留全部消息', async () => {
+test('summary 压缩：>120 条触发后，送模型的是 [摘要+近100条+新提问]，磁盘保留全部消息', async () => {
   // 桩：第一次回答复，第二次（摘要器）回摘要文本
   const seen = [];
   let callIdx = 0;
@@ -305,10 +305,10 @@ test('summary 压缩：>30 条触发后，送模型的是 [摘要+近10轮+新�
   });
   try {
     const id = 'asst_compress_1';
-    // 预置 34 条历史（17 轮），塞进磁盘文件
+    // 预置 124 条历史（62 轮），塞进磁盘文件
     const { writeSession } = await import('../lib/assistant-session.js');
     const msgs = [];
-    for (let i = 0; i < 17; i += 1) {
+    for (let i = 0; i < 62; i += 1) {
       msgs.push({ role: 'user', content: `历史问${i}` });
       msgs.push({ role: 'assistant', content: `历史答${i}` });
     }
@@ -324,7 +324,7 @@ test('summary 压缩：>30 条触发后，送模型的是 [摘要+近10轮+新�
       messages: msgs,
     });
 
-    // 发一轮新提问，落盘后总条数 34+2=36 > 30 → 本轮照常用全量历史回答，答完后才触发摘要
+    // 发一轮新提问，落盘后总条数 124+2=126 > 120 → 本轮照常用全量历史回答，答完后才触发摘要
     const res = await jsonRequest(`${server.baseUrl}/assistant/reply`, {
       conversationId: id,
       messages: [{ role: 'user', content: '新提问' }],
@@ -345,13 +345,13 @@ test('summary 压缩：>30 条触发后，送模型的是 [摘要+近10轮+新�
       '触发轮仍用全量历史回答',
     );
 
-    // 磁盘保留全部消息（36 条）+ 摘要已写入
+    // 磁盘保留全部消息（126 条）+ 摘要已写入
     const afterFirst = await readSession(server.dir, id);
-    assert.equal(afterFirst.messages.length, 36, '磁盘绝不删早期消息');
+    assert.equal(afterFirst.messages.length, 126, '磁盘绝不删早期消息');
     assert.ok(afterFirst.summary !== '', '摘要已生成写入');
     assert.ok(afterFirst.summaryUpTo > 0, 'summaryUpTo 推进');
 
-    // 第二轮新提问：这一次送模型的是 [摘要 + 近10轮 + 新提问]，早期历史不再原样发
+    // 第二轮新提问：这一次送模型的是 [摘要 + 近100条 + 新提问]，早期历史不再原样发
     seen.length = 0;
     const res2 = await jsonRequest(`${server.baseUrl}/assistant/reply`, {
       conversationId: id,
@@ -363,10 +363,10 @@ test('summary 压缩：>30 条触发后，送模型的是 [摘要+近10轮+新�
     const joined = secondAnswer.messages.map((m) => m.content).join('\n');
     assert.equal(joined.includes('【之前对话摘要】'), true, '下一轮送模型带摘要行');
     assert.equal(joined.includes('历史问0'), false, '早期历史已被摘要覆盖，不再原样发');
-    assert.ok(secondAnswer.messages.length < 36, '送模型条数远少于磁盘全量');
-    // 磁盘仍保留全部（36 + 2 = 38）
+    assert.ok(secondAnswer.messages.length < 126, '送模型条数远少于磁盘全量');
+    // 磁盘仍保留全部（126 + 2 = 128）
     const afterSecond = await readSession(server.dir, id);
-    assert.equal(afterSecond.messages.length, 38, '磁盘继续追加,绝不删');
+    assert.equal(afterSecond.messages.length, 128, '磁盘继续追加,绝不删');
   } finally {
     await server.close();
   }
@@ -386,7 +386,7 @@ test('摘要失败降级：摘要器抛错不阻塞回答，消息照样落盘�
     const id = 'asst_compress_fail';
     const { writeSession } = await import('../lib/assistant-session.js');
     const msgs = [];
-    for (let i = 0; i < 17; i += 1) {
+    for (let i = 0; i < 62; i += 1) {
       msgs.push({ role: 'user', content: `q${i}` });
       msgs.push({ role: 'assistant', content: `a${i}` });
     }
@@ -402,7 +402,7 @@ test('摘要失败降级：摘要器抛错不阻塞回答，消息照样落盘�
     assert.equal(res.status, 200, '摘要失败不阻塞回答');
     assert.equal((await res.json()).reply !== '', true);
     const onDisk = await readSession(server.dir, id);
-    assert.equal(onDisk.messages.length, 36, '降级时消息照样全量落盘');
+    assert.equal(onDisk.messages.length, 126, '降级时消息照样全量落盘');
     assert.equal(onDisk.summary, '', '摘要留空待下次');
     assert.ok(server.warns.some((w) => w.includes('摘要')), '应有降级日志');
   } finally {

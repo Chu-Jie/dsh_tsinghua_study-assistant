@@ -156,28 +156,28 @@ test('appendMessages：用户改过名（titleCustom=true）后首条命名不�
 // 纯函数：上下文压缩
 // ---------------------------------------------------------------------------
 
-test('shouldCompress：>30 条触发（30 条不触发，31 条触发）', () => {
-  assert.equal(COMPRESS_TRIGGER_TURNS, 30);
-  const msgs30 = Array.from({ length: 30 }, (_, i) => userMsg(`m${i}`));
-  const msgs31 = Array.from({ length: 31 }, (_, i) => userMsg(`m${i}`));
-  assert.equal(shouldCompress(msgs30), false, '正好 30 条不触发');
-  assert.equal(shouldCompress(msgs31), true, '31 条触发');
+test('shouldCompress：>120 条触发（120 条不触发，121 条触发）', () => {
+  assert.equal(COMPRESS_TRIGGER_TURNS, 120);
+  const msgs120 = Array.from({ length: 120 }, (_, i) => userMsg(`m${i}`));
+  const msgs121 = Array.from({ length: 121 }, (_, i) => userMsg(`m${i}`));
+  assert.equal(shouldCompress(msgs120), false, '正好 120 条不触发');
+  assert.equal(shouldCompress(msgs121), true, '121 条触发');
 });
 
-test('planCompression：触发时把 [summaryUpTo, len-10) 段交出，近 10 条原样保留', () => {
-  assert.equal(KEEP_RECENT_TURNS, 10);
-  const messages = Array.from({ length: 34 }, (_, i) => userMsg(`m${i}`));
+test('planCompression：触发时把 [summaryUpTo, len-100) 段交出，近 100 条原样保留', () => {
+  assert.equal(KEEP_RECENT_TURNS, 100);
+  const messages = Array.from({ length: 124 }, (_, i) => userMsg(`m${i}`));
   const plan = planCompression({ messages, summaryUpTo: 0 });
   assert.equal(plan.needCompress, true);
   assert.equal(plan.from, 0);
-  assert.equal(plan.to, 24, '34 - 10 = 24，m0..m23 并入摘要');
+  assert.equal(plan.to, 24, '124 - 100 = 24，m0..m23 并入摘要');
   assert.equal(plan.segment.length, 24);
   assert.equal(plan.segment[0].content, 'm0');
   assert.equal(plan.segment[23].content, 'm23');
 });
 
 test('planCompression：已压缩过（summaryUpTo>0）只并入新超出部分', () => {
-  const messages = Array.from({ length: 34 }, (_, i) => userMsg(`m${i}`));
+  const messages = Array.from({ length: 124 }, (_, i) => userMsg(`m${i}`));
   const plan = planCompression({ messages, summaryUpTo: 20 });
   assert.equal(plan.needCompress, true);
   assert.equal(plan.from, 20);

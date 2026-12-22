@@ -12786,18 +12786,46 @@ body[data-ds-dark-theme] .sa-knowledge-page[data-book]:not([data-night="false"])
      */
     const ASSISTANT_PARA_STYLE = { margin: '6px 0 0', fontSize: '1em', lineHeight: 1.65, whiteSpace: 'pre-wrap' };
     const BARE_LATEX_COMMAND = /\\[A-Za-z]+/u;
+    // 已有会话的历史由服务端从磁盘恢复。只裁请求副本，避免长会话无法再发新消息。
+    function fitAssistantRequest(messages) {
+      let start=messages.length, chars=0;
+      while (start>0 && messages.length-start<256) {
+        const size=String(messages[start-1].content ?? '').length;
+        if (chars+size>524288 && start<messages.length) break;
+        chars+=size;
+        start--;
+      }
+      return messages.slice(start);
+    }
+
+    // 先保留整块公式，避免空行、列表和 Markdown 强调把分式拆开。
+    const assistantBlocks = source => source.split(/\$\$([\s\S]*?)\$\$/gu)
+      .flatMap((part,i) => i%2 ? [{tex:part.trim()}] : analysisParagraphs(part));
+    const assistantEquation = (tex,key) => h('div', {
+      key, className:'sa-chat-equation',
+      style:{maxWidth:'100%', minWidth:0, overflowX:'auto', padding:'0.35em 0', textAlign:'center', lineHeight:1.65}
+    }, h('span',{style:{...MATH_INLINE_STYLE,display:'inline-block',whiteSpace:'nowrap',overflowWrap:'normal',wordBreak:'normal'}},
+      ...latexNodes(tex.replace(/\s*\r?\n\s*/gu,' '),key)));
     const renderAssistantText = (text, keyPrefix = 'asst') => {
       const raw = String(text ?? '');
+      // 旧会话只在展示时拦截，不改写已保存的记录。
+      if (/(?:<|&lt;)\s*\/?\s*[^\w<>\n]{0,16}DSML\b|[|｜︱∣│]\s*DSML\s*[|｜︱∣│]|<\s*\/?\s*(?:think|reasoning)\s*>/i.test(raw)) {
+        return ['这条回复包含未完成的内部调用，已隐藏。请重新发送问题。'];
+      }
       // `\[…\]` 先换（可跨行），再换 `\(…\)`；顺序反了会把 `\[` 当成 `\(` 读到。
       // 用字符串拼接而不是模板串：`$$` 与 `${}` 挨在一起太容易数错一个 `$`。
       const source = raw
         .replace(/\\\[([\s\S]*?)\\\]/gu, (_, body) => ('$$' + body + '$$'))
         .replace(/\\\(([\s\S]*?)\\\)/gu, (_, body) => ('$' + body + '$'));
-      const parts = analysisParagraphs(source);
+      const parts = assistantBlocks(source);
       if (parts.length === 0) return [raw];
       const nodes = [];
       parts.forEach((part, partIndex) => {
         const key = `${keyPrefix}-${partIndex}`;
+        if (typeof part !== 'string') {
+          if (part.tex) nodes.push(assistantEquation(part.tex,key));
+          return;
+        }
         const lines = part.split('\n').map((line) => line.trim()).filter((line) => line !== '');
         if (lines.length === 0) return;
         // ① 整段只有一行分级标题：复用详解正文的 HEADING_STYLE（不另立字号规则）
@@ -15271,10 +15299,10 @@ body[data-ds-dark-theme] .sa-knowledge-page[data-book]:not([data-night="false"])
       const [pointLoad, setPointLoad] = useState(null);
       const [editionRetry, setEditionRetry] = useState(0);
       const chosenEdition = pointChoice?.id === selected ? pointChoice.version : undefined;
-      // 带图正文优先；无图时默认严谨版，其余版本由读者手动选择。
+      // 每次翻页默认原详解，严谨版和速查版由读者手动选择。
       const detailFigures = objectList(selectedPoint === null ? [] : selectedPoint.figures)
         .filter(figure=>typeof figure.path === 'string' && figure.path.trim() !== '');
-      const defaultEdition = detailFigures.length ? 'original' : 'A';
+      const defaultEdition = selectedPoint?.explain?.trim() ? 'original' : 'A';
       const edition = editions.find(item => item.pointLecture.version === (chosenEdition ?? defaultEdition));
       const editionPath = edition?.path;
       useEffect(() => {
@@ -18340,6 +18368,7 @@ body[data-ds-dark-theme] .sa-knowledge-page[data-book]:not([data-night="false"])
           .then(async (sid) => {
             setConversationId(sid);
             payload.conversationId = sid;
+            payload.messages = fitAssistantRequest(payload.messages);
             // 阶段二：先把图一张张落盘换引用，再把引用挂到最后一条 user 消息上。
             // 串行上传（≤4 张）比一次开四个大 body 稳；任何一张失败就整轮不发，
             // 绝不让「半条带图消息」落进会话。
@@ -19472,6 +19501,7 @@ body[data-ds-dark-theme] .sa-knowledge-page[data-book]:not([data-night="false"])
           .then((sid) => {
             setConversationId(sid);
             payload.conversationId = sid;
+            payload.messages = fitAssistantRequest(payload.messages);
             return fetch(`${API}/assistant/reply`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },

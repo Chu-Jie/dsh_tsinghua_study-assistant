@@ -124,7 +124,7 @@ test('① 带合法 model → 网关调用拿到的就是这个模型（不是�
     assert.equal(seen.length, 1);
     assert.equal(seen[0].model, 'workbuddy/glm-5.3', '选中的模型要原样传进通道');
     // 顺带钉住其它参数没被顺手改掉
-    assert.equal(seen[0].maxTokens, 2048);
+    assert.equal(seen[0].maxTokens, 131072);
     assert.equal(seen[0].temperature, 0.3);
     assert.deepEqual(seen[0].messages, [{ role: 'user', content: '解释一下傅里叶变换' }]);
   } finally {
@@ -152,7 +152,7 @@ test('② 不带 model → 与旧行为逐字一致：真链路请求体里仍�
     const body = stub.seen[0].body;
     assert.equal(body.model, DEFAULT_MODEL, '不带 model 必须是默认 group/wb（向后兼容）');
     assert.equal(body.temperature, 0.3);
-    assert.equal(body.max_tokens, 2048);
+    assert.equal(body.max_tokens, 131072);
     assert.deepEqual(body.messages, [{ role: 'user', content: '你好' }], '消息数组一字不差');
     assert.match(String(stub.seen[0].headers.Authorization ?? ''), /^Bearer /, '鉴权头照旧');
   } finally {

@@ -72,6 +72,15 @@ function loadInternals() {
 const lib = loadInternals();
 const { renderAssistantText } = lib;
 
+test('两处聊天气泡都隐藏历史混合调用及思考标签，保留正常答复', () => {
+  for (const tag of ['<｜DSML｜function_calls>', '<︱DSML︱calls>', '&lt;|DSML|invoke', '<think>']) {
+    const result = JSON.stringify(renderAssistantText('internal draft\n'+tag));
+    assert.match(result,/已隐藏/);
+    assert.doesNotMatch(result,/internal draft|DSML/);
+  }
+  assert.doesNotMatch(JSON.stringify(renderAssistantText('DSML 是什么？')), /已隐藏/);
+});
+
 /** 把节点树拍平成纯文字，用来断言「源码没漏到屏幕上」。 */
 function textOf(node) {
   if (node === null || node === undefined || node === false) return '';
@@ -97,9 +106,9 @@ test('气泡处：助手回复交给 renderAssistantText，不再把 item.conten
 });
 
 test('渲染器只用现有工具：analysisParagraphs / mixedTextNodes / isListLine / listNode', () => {
-  const at = SOURCE.indexOf('const renderAssistantText = ');
+  const at = SOURCE.indexOf('const assistantBlocks = ');
   assert.ok(at > 0, 'renderAssistantText 必须存在');
-  const body = SOURCE.slice(at, at + 4000);
+  const body = SOURCE.slice(at, SOURCE.indexOf('return nodes.length === 0 ? [raw] : nodes;',at));
   for (const tool of ['analysisParagraphs(', 'mixedTextNodes(', 'isListLine(', 'listNode(']) {
     assert.ok(body.includes(tool), `renderAssistantText 要复用 ${tool}`);
   }
@@ -113,6 +122,25 @@ test('安全回归：两个客户端 bundle 里 0 处 dangerous HTML 注入', ()
     assert.ok(!/\.innerHTML\s*=/u.test(text), `${name} 不许写 innerHTML`);
     assert.ok(!/document\.write/u.test(text), `${name} 不许 document.write`);
   }
+});
+
+test('聊天公式：正文、列表与跨行分式连续出现时，整块排版且不泄漏源码', () => {
+  const reply = [
+    '- 电中性近似给出', '$$', 'n\\approx N_D,\\qquad p=\\frac{n_i^2}{N_D}.', '$$',
+    '代入 $N_D=10^{16}$、$n_i=1.5\\times10^{10}$：',
+    '$$', 'p=\\frac{(1.5\\times10^{10})^2}{10^{16}}', '',
+    '=2.25\\times10^{4}\\,\\mathrm{cm}^{-3}.', '$$',
+    '验算：$np=n_i^2$。', '\\[', 'p\\approx N_A,\\qquad n=\\frac{n_i^2}{N_A}', '\\]'
+  ].join('\r\n');
+  const nodes = renderAssistantText(reply);
+  const text = textOf(nodes);
+  assert.doesNotMatch(text, /[\\$\{\}^_]/);
+  assert.match(text,/2\.25×10/);
+  assert.match(text,/cm/);
+  assert.match(text,/验算/);
+  assert.equal(findAll(nodes,'div').filter(n=>n.props.className==='sa-chat-equation' && n.props.style.overflowX==='auto').length,3);
+  assert.equal(findAll(nodes,'span').filter(n=>n.props.style?.flexDirection==='column').length,3);
+  assert.ok(findAll(nodes,'sup').length && findAll(nodes,'sub').length);
 });
 
 test('**加粗** 真加粗：产出 strong，标记不进屏', () => {

@@ -140,6 +140,115 @@ test('HTTP /assistant/reply：模型要 search_study_data → 读到磁盘知识
   }
 });
 
+test('思考段截断、正文混入调用、结构化重试、读取资料后只显示正式答案', async () => {
+  const requests = [];
+  const server = await startServer({
+    assistantChat: input => callMagpie({...input,key:'test',retryDelayMs:0,fetchImpl:async (_,init)=>{
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const message = [
+        {content:null,reasoning_content:'private draft <｜DSML｜calls>'},
+        {content:'internal draft <｜DSML｜function_calls><｜DSML｜invoke name="search_files">'},
+        {content:null,reasoning_content:'private draft',tool_calls:[{id:'read1',type:'function',function:{
+          name:'read_file',arguments:JSON.stringify({path:'物理/笔记/第一章.md'})}}]},
+        {content:'讲了电偶极子。',reasoning_content:'private draft'}
+      ][requests.length-1];
+      return {ok:true,status:200,json:async()=>({choices:[{message,finish_reason:requests.length===1?'length':'stop'}]})};
+    }})
+  });
+  try {
+    const response = await jsonRequest(server.baseUrl+'/assistant/reply',{messages:[
+      {role:'user',content:'之前的问题'},
+      {role:'assistant',content:'old draft <｜DSML｜calls>'},
+      {role:'user',content:'请简答'}
+    ]});
+    assert.equal((await response.json()).reply,'讲了电偶极子。');
+    assert.equal(requests.length,4);
+    assert.equal(requests[0].max_tokens,131072);
+    assert.equal(requests[1].max_tokens,131072);
+    assert.doesNotMatch(JSON.stringify(requests),/private draft|internal draft|old draft/);
+    assert.match(requests[3].messages.find(m=>m.role==='tool').content,/电偶极子由两个等量异号电荷组成/);
+  } finally {await server.close();}
+});
+
+test('问题批注按创建顺序定位，带出整节和后续验算，当前页追问不能回到旧页', async () => {
+  const seen=[];
+  const server=await startServer({assistantChat:async input=>{
+    seen.push(input.messages.at(-1).content);
+    return {content:'完成'};
+  }});
+  try {
+    const write=(file,data)=>fs.writeFile(path.join(server.dir,file+'.json'),JSON.stringify(data));
+    const network=defaultDoc('knowledgeNetwork');
+    const analysis=defaultDoc('knowledgeAnalysis');
+    const notes=defaultDoc('annotations');
+    const points=[];
+    for(const i of [2,1]){
+      const id='k_demo_'+i, name='小节'+i;
+      network.nodes.push({id,name,courseId:'c_phy'});
+      points.push({id,explain:'## 定义\n旧选文\n## 推导\n**3.1 公式开头**\n步骤'+i+'\n**3.2 代入**\n结果'+i+'\n## 验算例子\n验算'+i+'\n## 其他\n无关内容'});
+      notes.notes.push({id:'n'+i,file:'kp:'+id,type:'highlight',markKind:'question',content:'问题'+i+'？',
+        anchor:{quote:'公式开头',start:0,end:4,prefix:'',suffix:''},
+        createdAt:'2026-01-0'+i,updatedAt:'2026-02-0'+(3-i)});
+    }
+    analysis.courses=[{courseId:'c_phy',points}];
+    await write('知识点网络',network);
+    await write('资料分析',analysis);
+    await write('批注',notes);
+    const ask=async (content,i)=> (await (await jsonRequest(server.baseUrl+'/assistant/reply',{
+      context:{tab:'knowledge',nodeId:'k_demo_'+i,courseId:'c_phy'},
+      messages:[{role:'user',content:'回答我的问题'},{role:'assistant',content:'之前的回答'},{role:'user',content}]
+    })).json()).reply;
+    await ask('第二个批注呢？',1);
+    assert.match(seen[0],/第2条.*问题2[\s\S]*步骤2[\s\S]*结果2[\s\S]*验算2/);
+    assert.doesNotMatch(seen[0],/问题1|无关内容/);
+    await ask('这里怎么算？',1);
+    assert.match(seen[1],/验算1/);
+    assert.doesNotMatch(seen[1],/问题2/);
+    await ask('当前批注',2);
+    assert.match(seen[2],/验算2/);
+    assert.match(await ask('第三个批注呢？',1),/未找到/);
+    assert.equal(seen.length,3);
+    const first = {role:'user',content:'我在上两个知识点留下的批注你能看见吗？'};
+    const visibility = await (await jsonRequest(server.baseUrl+'/assistant/reply',{messages:[first],
+      context:{tab:'knowledge',nodeId:'k_demo_2',courseId:'c_phy'}})).json();
+    assert.match(visibility.reply,/第1条[\s\S]*问题1[\s\S]*第2条[\s\S]*问题2/);
+    assert.equal(seen.length,3);
+    await jsonRequest(server.baseUrl+'/assistant/reply',{messages:[first,{role:'assistant',content:'第1条，因为'},{role:'user',content:'第二条呢？'}]});
+    assert.match(seen[3],/验算2/);
+    assert.doesNotMatch(seen[3],/验算1/);
+  } finally {await server.close();}
+});
+
+test('继续回答高亮问题：按别名找到讲义，忽略普通高亮和上轮失败，直接作答', async () => {
+  const seen=[];
+  const server=await startServer({assistantChat:async input=>{
+    seen.push(input);
+    return {content:seen.length===1?'两种电荷。':'<｜DSML｜calls>'};
+  }});
+  try {
+    const doc=defaultDoc('annotations');
+    const time='2026-01-01T00:00:00Z';
+    const note={id:'a1',type:'highlight',file:'kp:'+NODE_ID,markKind:'question',content:'电荷数量是多少？',
+      anchor:{quote:'电偶极子',start:0,end:4,prefix:'',suffix:''},createdAt:time,updatedAt:time};
+    doc.notes=[note,{...note,id:'a2',content:'第二个问题？',markKind:'question'},
+      {...note,id:'a3',markKind:undefined,content:'普通高亮'}];
+    await fs.writeFile(path.join(server.dir,'批注.json'),JSON.stringify(doc));
+    const messages=[{role:'user',content:'简单地回答一下我的问题'},
+      {role:'assistant',content:'本次查阅未能完成，助手没有返回有效答复。请重试或缩小查阅范围。'},
+      {role:'user',content:'继续'}];
+    const ask=async()=> (await (await jsonRequest(server.baseUrl+'/assistant/reply',{messages})).json()).reply;
+    assert.equal(await ask(),'两种电荷。');
+    assert.equal(seen[0].tools,undefined);
+    const payload=JSON.stringify(seen[0].messages);
+    assert.match(payload,/电荷数量是多少/);
+    assert.match(payload,/第二个问题/);
+    assert.match(payload,/两个等量异号电荷/);
+    assert.doesNotMatch(payload,/普通高亮|本次查阅未能完成/);
+    assert.match(await ask(),/两个等量异号电荷/);
+  } finally {await server.close();}
+});
+
 test('HTTP /assistant/reply：模型要 read_file → 从 workspaceRoot 真读文件 → 回答', async () => {
   const inputs = [];
   const server = await startServer({

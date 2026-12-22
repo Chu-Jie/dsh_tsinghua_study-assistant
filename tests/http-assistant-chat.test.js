@@ -162,11 +162,11 @@ test('POST /assistant/reply：参数不合法一律 400 bad-request，且不调�
       { name: 'content 空串', body: { messages: [{ role: 'user', content: '   ' }] } },
       { name: 'content 非字符串', body: { messages: [{ role: 'user', content: 42 }] } },
       { name: '末条不是 user', body: { messages: [{ role: 'user', content: '问' }, { role: 'assistant', content: '答' }] } },
-      { name: '消息过多', body: { messages: Array.from({ length: 41 }, () => ({ role: 'user', content: '问' })) } },
-      { name: '单条过长', body: { messages: [{ role: 'user', content: 'x'.repeat(20001) }] } },
+      { name: '消息过多', body: { messages: Array.from({ length: 257 }, () => ({ role: 'user', content: '问' })) } },
+      { name: '单条过长', body: { messages: [{ role: 'user', content: 'x'.repeat(262145) }] } },
       {
         name: '整段过长',
-        body: { messages: Array.from({ length: 5 }, () => ({ role: 'user', content: 'y'.repeat(17000) })) },
+        body: { messages: Array.from({ length: 5 }, () => ({ role: 'user', content: 'y'.repeat(105000) })) },
       },
       { name: 'maxTokens 非整数', body: { messages: [{ role: 'user', content: '问' }], maxTokens: 1.5 } },
       { name: 'maxTokens 越界', body: { messages: [{ role: 'user', content: '问' }], maxTokens: 999999 } },
@@ -222,7 +222,7 @@ test('POST /assistant/reply：正常多轮 → 200 reply，整段历史原样转
       { role: 'assistant', content: '第一答' },
       { role: 'user', content: '第二问' },
     ], '只转发 role/content，多余字段不许带到网关');
-    assert.equal(seen[0].maxTokens, 2048, 'maxTokens 缺省 2048');
+    assert.equal(seen[0].maxTokens, 131072, 'maxTokens 缺省 131072');
     assert.equal(seen[0].temperature, 0.3);
 
     const after = await snapshotDir(server.dir);
@@ -368,7 +368,7 @@ test('POST /assistant/reply：真链路（假凭据 + fetch 桩）→ 200，密�
     assert.match(calls[0].url, /\/chat\/completions$/, '地址要以 /chat/completions 结尾');
     assert.equal(calls[0].auth, `Bearer ${FAKE_KEY}`, '密钥只走 Authorization 头');
     assert.equal(calls[0].body.model, 'group/wb', '缺省模型必须是 group/wb');
-    assert.equal(calls[0].body.max_tokens, 2048, 'max_tokens 缺省 2048（给少了 reasoning 会吃光预算）');
+    assert.equal(calls[0].body.max_tokens, 131072, 'max_tokens 缺省 131072（给少了 reasoning 会吃光预算）');
     assert.deepEqual(calls[0].body.messages, [{ role: 'user', content: USER_TEXT }]);
 
     const responseText = JSON.stringify(result);
@@ -441,7 +441,19 @@ test('callMagpie：4xx 直接失败（不重试），detail 只留 HTTP 码，�
   assert.equal(JSON.stringify(result).includes(USER_MARKER), false);
 });
 
-test('callMagpie：content 为 null 时回退取 reasoning_content；两者都空才判 bad-output', async () => {
+test('大输出预算遇到模型限额时逐级回退到可用额度',async()=>{
+  const sent=[];
+  const result=await callMagpie({key:FAKE_KEY,maxTokens:131072,messages:[],attempts:1,fetchImpl:async(_,init)=>{
+    const budget=JSON.parse(init.body).max_tokens;
+    sent.push(budget);
+    return budget>16384 ? fetchResponse(400,{error:{message:'max_tokens exceeds limit'}}) :
+      fetchResponse(200,{choices:[{message:{content:'可用'},finish_reason:'stop'}]});
+  }});
+  assert.deepEqual(sent,[131072,65536,32768,16384]);
+  assert.equal(result.content,'可用');
+});
+
+test('callMagpie：只有思考段时不向用户返回，空回复按次数重试', async () => {
   const reasoningOnly = await callMagpie({
     key: FAKE_KEY,
     messages: [{ role: 'user', content: '你好' }],
@@ -450,8 +462,9 @@ test('callMagpie：content 为 null 时回退取 reasoning_content；两者都�
     }),
     retryDelayMs: 0,
   });
-  assert.equal(reasoningOnly.ok, true);
-  assert.equal(reasoningOnly.content, '思考段里的答案');
+  assert.equal(reasoningOnly.ok, false);
+  assert.equal(reasoningOnly.error, 'assistant-bad-output');
+  assert.doesNotMatch(JSON.stringify(reasoningOnly), /思考段里的答案/);
 
   let calls = 0;
   const empty = await callMagpie({
