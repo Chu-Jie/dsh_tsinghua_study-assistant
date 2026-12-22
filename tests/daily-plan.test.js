@@ -367,7 +367,9 @@ test('今日页顶部有「今天该学什么」卡：默认 6 条、进度行�
   assert.ok(html.includes('考前全覆盖需约'), '要有只读的全覆盖提示');
   assert.ok(html.includes('已过 0 / 18'), '进度行分母 = 未被排除的点数（夹具 18 个）');
   assert.ok(html.includes('按当前速度考前约能覆盖'), '进度行要写覆盖比例');
-  assert.equal(countStarts(html), 6, '默认每天 6 个点');
+  // 2026-12-17 P1：复习队列默认只铺 3 条（其余收进「还有 N 条」），quota 仍是 6。
+  assert.equal(countStarts(html), 3, '默认 6 个点，但首屏只摆 3 条');
+  assert.ok(html.includes('还有 3 条'), '剩下 3 条收在「还有 N 条」里');
   assert.ok(!html.includes('undefined'), '夹具里的空字段不许渲染成 undefined');
 });
 
@@ -386,7 +388,7 @@ test('quota 存在 localStorage：改成 3 立刻只排 3 条，写坏值回落 
     type: internals.todayTab,
     props: { docs: planDocs(), now: new Date('2026-12-05T20:00:00+08:00'), refresh: () => {}, onStartLesson: () => {} },
   });
-  assert.equal(countStarts(htmlBad), 6, '坏值回落默认 6');
+  assert.equal(countStarts(htmlBad), 3, '坏值回落默认 6（首屏仍只摆 3 条）');
   localStorageStore.clear();
 });
 

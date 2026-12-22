@@ -1353,7 +1353,11 @@ window.__ModuleLoader__.load({
         const quote = String(item.quote ?? '');
         if (quote === '') continue;
         const renderedHits = annotationQuoteHits(rendered, quote);
-        if (renderedHits.length === 0) continue;
+        if (renderedHits.length === 0) {
+          const range = mapAnnotationRange(source, rendered, item.start, item.end);
+          if (range) out.push({ ...item, ...range });
+          continue;
+        }
         const ordinal = annotationQuoteHits(source, quote).filter((at) => at < item.start).length;
         const at = ordinal < renderedHits.length ? renderedHits[ordinal] : renderedHits[renderedHits.length - 1];
         out.push({ id: item.id, type: item.type, content: item.content, state: item.state, start: at, end: at + quote.length, style: item.style });
@@ -1376,12 +1380,17 @@ window.__ModuleLoader__.load({
         .filter((mark) => Number.isInteger(mark.start) && Number.isInteger(mark.end) && mark.end > mark.start)
         .sort((a, b) => a.start - b.start);
       for (const mark of sorted) {
-        if (kept.length > 0 && mark.start < kept[kept.length - 1].end) continue;
         kept.push(mark);
       }
       // `found` 但映射不到的批注也要留在正文里（只是不包 mark），否则「已写盘却看不见」。
       if (kept.length === 0) return list.slice();
       const onMarkClick = typeof options.onMarkClick === 'function' ? options.onMarkClick : null;
+      const badged = new Set();
+      function firstFragment(mark) {
+        if (badged.has(mark)) return false;
+        badged.add(mark);
+        return true;
+      }
       const markNode = (mark, text) => {
         const css = annotationStyleToCss(mark.style);
         // 有显式 highlight 色时，用内联底色盖过 .is-highlight 的默认淡色；否则按类型沿用默认外观
@@ -1400,7 +1409,7 @@ window.__ModuleLoader__.load({
         }, text);
         // 行内格式（2026-11-17 D 卡第二轮反馈）：高亮/批注文字第一个字的左上角挂一个小角标按钮，
         // 点它就地改色/删除（openEditor 打开的就是该条标记的编辑气泡）。lost 定位不到的标记不挂。
-        if (openEditor === undefined || mark.state === 'lost') return markEl;
+        if (openEditor === undefined || mark.state === 'lost' || !firstFragment(mark)) return markEl;
         const badge = h('button', {
           key: `sa-ann-badge-${String(mark.id ?? '')}-${mark.start}`,
           className: 'sa-annotation-badge',
@@ -1501,9 +1510,9 @@ window.__ModuleLoader__.load({
           const innerHitStyle = {
             display: 'inline-block',
             backgroundColor: hlBg,
-            borderRadius: 'var(--dsw-radius-sm)',
-            boxShadow: 'inset 0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent)',
-            padding: isBlockFormula ? '2px 6px' : '0 1px',
+            borderRadius: 0,
+            boxShadow: 'none',
+            padding: 0,
             color: css.color !== undefined ? css.color : undefined,
             fontWeight: css.fontWeight !== undefined ? css.fontWeight : undefined,
             fontStyle: css.fontStyle !== undefined ? css.fontStyle : undefined,
@@ -1526,7 +1535,7 @@ window.__ModuleLoader__.load({
           const kids = (baseChildren === undefined || baseChildren === null)
             ? []
             : (Array.isArray(baseChildren) ? baseChildren : [baseChildren]);
-          if (openEditor2 === undefined) {
+          if (openEditor2 === undefined || !firstFragment(covering)) {
             return [h(node.type, baseProps, h('span', { key: `sa-ann-formula-hit-${from}`, ...hitProps }, ...kids))];
           }
           const badge = h('button', {
@@ -1542,7 +1551,7 @@ window.__ModuleLoader__.load({
           return [h(node.type, baseProps, h('span', { key: `sa-ann-formula-hit-${from}`, ...hitProps }, ...kids, badge))];
         }
         if (typeof node === 'string') { const from = cursor; cursor += node.length; return splitText(node, from); }
-        if (typeof node === 'number') { cursor += String(node).length; return [node]; }
+        if (typeof node === 'number') { const from = cursor; cursor += String(node).length; return splitText(String(node), from); }
         if (Array.isArray(node)) return node.map(walk).flat(Infinity);
         if (node !== null && typeof node === 'object') {
           // 2026-11-18 真 React 崩溃修复（面板渲染失败 / React #137 args[]=img）：
@@ -1622,6 +1631,7 @@ window.__ModuleLoader__.load({
         let found = false;
         const walk = (node) => {
           if (node === startNode) { found = true; return true; }
+          if (node?.matches?.('.sa-annotation-badge, .sa-annotation-insert')) return false;
           if (node !== null && typeof node === 'object' && node.nodeType === 3) {
             offset += String(node.nodeValue ?? '').length;
             return false;
@@ -1684,14 +1694,55 @@ window.__ModuleLoader__.load({
      *
      * @returns {{anchor:object, quote:string}} anchor 可能是 lost（调用方据此不弹气泡）
      */
+    // 只在直接匹配失败时对照排版前后的字符位置，保留普通空格。
+    // 同句重复且两侧命中数不一致时不猜位置，避免把颜色画到另一段。
+    function mapAnnotationRange(from, to, start, end) {
+      if (!from || !to || start < 0 || end <= start || end > from.length || from === to) return null;
+      const project = text => {
+        let value = '';
+        const offsets = [];
+        for (let i = 0; i < text.length; i++) {
+          if (text[i] === '\\' && /[()[\]]/u.test(text[i+1])) { i++; continue; }
+          if (/[\r\n*$^_{}\x60]/u.test(text[i])) continue;
+          // 行内公式排版时可能补一个空格。只收敛连续空格，保留词间边界。
+          if (text[i] === ' ' && value.endsWith(' ')) continue;
+          offsets.push(i);
+          value += text[i];
+        }
+        return { value, offsets };
+      };
+      const src = project(from), dst = project(to);
+      const left = src.offsets.findIndex(i=>i>=start);
+      const right = src.offsets.findIndex(i=>i>=end);
+      if (left < 0 || left === right) return null;
+      const needle = src.value.slice(left, right < 0 ? undefined : right);
+      if (!needle.trim()) return null;
+      const hits = annotationQuoteHits(dst.value,needle);
+      const origins = annotationQuoteHits(src.value,needle);
+      if (hits.length !== origins.length) return null;
+      const at = hits[origins.indexOf(left)];
+      if (at === undefined) return null;
+      return { start:dst.offsets[at], end:dst.offsets[at+needle.length-1]+1 };
+    }
+
     function resolveSelectionAnchor(body, renderedText, quote, renderedStart) {
       const raw = String(quote ?? '');
       const original = resolveAnnotationAnchor({ body, renderedText, quote: raw, renderedStart });
       if (original !== null && original.state !== 'lost') return { anchor: original, quote: raw };
       const flat = raw.replace(/[\r\n]+/g, '');
-      if (flat === raw || flat.trim() === '') return { anchor: original, quote: raw };
-      const flattened = resolveAnnotationAnchor({ body, renderedText, quote: flat, renderedStart });
+      if (!flat.trim()) return { anchor: original, quote: raw };
+      const flattened = flat === raw ? original : resolveAnnotationAnchor({ body, renderedText, quote: flat, renderedStart });
       if (flattened !== null && flattened.state !== 'lost') return { anchor: flattened, quote: flat };
+      const hits = annotationQuoteHits(renderedText,flat);
+      const at = hits.length === 1 ? hits[0] : hits.find(pos=>pos===renderedStart);
+      if (at !== undefined) {
+        const mapped = mapAnnotationRange(renderedText,body,at,at+flat.length);
+        if (mapped) {
+          const sourceQuote = body.slice(mapped.start,mapped.end);
+          const anchor = resolveAnnotationAnchor({body,renderedText:body,quote:sourceQuote,renderedStart:mapped.start});
+          if (anchor?.state === 'found') return {anchor,quote:sourceQuote};
+        }
+      }
       return { anchor: original, quote: raw };
     }
 
@@ -1699,11 +1750,11 @@ window.__ModuleLoader__.load({
      * 当前选区快照（2026-10-31 F2）：quote + 选区矩形 + 渲染偏移，一次取齐。
      * 选区不在阅读面里、或选中的字在原文里找不到（例如选了插入段落）→ 返回 null，不弹气泡。
      */
-    function annotationSelectionSnapshot(rootEl, body, renderedText) {
+    function annotationSelectionSnapshot(rootEl, body, renderedText, section = null) {
       try {
         const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
         if (sel === null || sel === undefined) return null;
-        const quote = String(sel.toString() || '');
+        let quote = String(sel.toString() || '');
         if (quote.trim() === '') return null;
         let rect = null;
         let renderedStart = -1;
@@ -1731,10 +1782,26 @@ window.__ModuleLoader__.load({
             && range.commonAncestorContainer !== undefined && rootEl.contains(range.commonAncestorContainer);
           // 行内格式（2026-11-17 D 卡）：公式 / 表格区域不支持细划选，命中就不弹工具条（不崩、不误标）
           if (inside && annotationUnsupportedRegion(range.commonAncestorContainer)) return null;
-          if (inside) renderedStart = annotationRenderedOffsetOfRange(rootEl, range);
+          if (rootEl && !inside) return null;
+          if (inside) {
+            renderedStart = annotationRenderedOffsetOfRange(rootEl, range);
+            if (typeof range.cloneContents === 'function') {
+              const fragment = range.cloneContents();
+              fragment.querySelectorAll('.sa-annotation-badge,.sa-annotation-insert').forEach(el=>el.remove());
+              quote = fragment.textContent || quote;
+            }
+          }
         }
         const resolved = resolveSelectionAnchor(body, renderedText, quote, renderedStart);
         if (resolved.anchor === null || resolved.anchor.state === 'lost') return null;
+        if (section) {
+          // 服务端校验整章原文。相同短语出现在多个小节时，不能提交节内的相对位置。
+          const start = section.start + resolved.anchor.start;
+          const end = start + resolved.quote.length;
+          if (section.source.slice(start,end) !== resolved.quote) return null;
+          return { quote:resolved.quote, rect, anchor:{ ...resolved.anchor, start, end,
+            prefix:section.source.slice(Math.max(0,start-24),start), suffix:section.source.slice(end,end+24) } };
+        }
         return { quote: resolved.quote, anchor: resolved.anchor, rect };
       } catch (error) {
         return null;
@@ -1845,13 +1912,26 @@ window.__ModuleLoader__.load({
      *
      * 正文仍然只读：批注内容只进 `学习台/批注.json`，不改原文一个字。
      */
-    function AnnotationLayer({ file = '', text = '', mode = 'preview', nodes = null, onNotesChange = null, dockPanel = false, onDockChange = null } = {}) {
+    function sectionAnnotationPlan(notes, body, section) {
+      if (!section) return buildAnnotationRenderPlan(notes, body);
+      const { source, start } = section;
+      return buildAnnotationRenderPlan(notes, source)
+        .filter(item => item.state === 'lost' || (item.start >= start && item.end <= start + body.length))
+        .map(item => item.state === 'lost' ? item : { ...item, start:item.start-start, end:item.end-start });
+    }
+
+    function AnnotationLayer({ file = '', text = '', mode = 'preview', nodes = null, onNotesChange = null, dockPanel = false, onDockChange = null, section = null } = {}) {
       const body = String(text ?? '');
       const fileKey = String(file ?? '');
       const [notes, setNotes] = useState(() => peekAnnotations(fileKey)?.notes ?? []);
       const [bubble, setBubble] = useState(null);
       const [status, setStatus] = useState('');
       const [saving, setSaving] = useState(false);
+      useEffect(() => {
+        if (!status || saving) return;
+        const timeout = setTimeout(() => setStatus(''), status.includes('失败') ? 6500 : 2400);
+        return () => clearTimeout(timeout);
+      }, [status, saving]);
       const [history, setHistory] = useState([]);
       const rootRef = useRef(null);
       // 同一个气泡「失焦 + 点完成」会连着提交两次；用 ref 记住上一次提交过的气泡，别重复写盘
@@ -1866,11 +1946,15 @@ window.__ModuleLoader__.load({
         });
         return () => { alive = false; };
       }, [fileKey]);
-      // 行内格式（2026-11-17 D 卡）：把当前文件的批注列表同步给外层（学习模式的 marks 插槽要列出来）。
+      const plan = useMemo(() => sectionAnnotationPlan(notes,body,section), [notes,body,section?.source,section?.start]);
+      // 章讲义只上报本节的标记，避免索引里出现无法定位到的其他节批注。
       // 单独一个 effect 报告，避免把 onNotesChange 塞进上面的加载 effect 依赖里反复触发。
       useEffect(() => {
-        if (typeof onNotesChange === 'function') onNotesChange(fileKey, notes);
-      }, [fileKey, notes, onNotesChange]);
+        if (typeof onNotesChange !== 'function') return;
+        if (!section) { onNotesChange(fileKey, notes); return; }
+        const ids = new Set(plan.filter(item=>item.state !== 'lost').map(item=>item.id));
+        onNotesChange(fileKey, notes.filter(note=>ids.has(note.id)));
+      }, [fileKey, notes, onNotesChange, plan]);
       // 气泡的关闭策略（2026-11-17 D 卡第二轮重写，彻底去掉「点按钮被拆气泡」）：
       //   旧版靠 selectionchange —— 选区一空就 setBubble(null)。可是鼠标按下气泡按钮会先清掉正文选区，
       //   于是 selectonchange 把气泡拆了、click 到不了，表现为「点什么都没反应、连选项框都不消失」。
@@ -1898,9 +1982,8 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
-      const plan = buildAnnotationRenderPlan(notes, body);
       const previewNodes = Array.isArray(nodes) && nodes.length > 0 ? nodes : materialPreviewNodes(body, 'mat-ann');
-      const renderedText = annotationRenderedText(previewNodes);
+      const renderedText = mode === 'raw' ? body : annotationRenderedText(previewNodes);
       const marks = annotationMarkOffsets(body, renderedText, plan);
       // 2026-11-18 用户定：学习模式把「选中后的选项」整合进左侧栏，不再弹浮动气泡。
       // dockPanel=true 时不渲染 renderBubble()，而是把当前气泡状态 + 动作回传给外层（KnowledgeTab 的竖条）。
@@ -1914,6 +1997,12 @@ window.__ModuleLoader__.load({
           size: bubble === null || bubble === undefined ? { width: 0, height: 0 } : (bubble.mode === 'menu' ? { width: 190, height: 200 } : (bubble.type === 'insert' ? { width: 190, height: 150 } : { width: 190, height: 120 })),
           actions: {
             quickHighlight: applyQuickHighlight,
+            highlightSelection: () => {
+              const selection = snapshotForAction();
+              if (!selection || saving) return false;
+              applyQuickHighlight(selection);
+              return true;
+            },
             compose: (type) => startCompose(type),
             inlineStyle: (patch) => applyInlineStyle(patch),
             // 2026-11-18 十三轮：菜单态点色块只改预览（累积 pendingStyle），点「完成」才落库
@@ -1942,7 +2031,7 @@ window.__ModuleLoader__.load({
             removeNote: (id) => removeNote(id),
           },
         });
-      }, [fileKey, bubble, saving, status, onDockChange]);
+      }, [fileKey, bubble, saving, status, onDockChange, body, renderedText, notes]);
 
       // 2026-11-12：把 marks 传进去 —— `found` 但正文里没落成 `<mark>` 的批注不能静默消失。
       const pending = annotationPendingList(plan, marks);
@@ -1962,9 +2051,14 @@ window.__ModuleLoader__.load({
       }
 
       /** 正文里拖选 → 弹出「批注 / 高亮 / 插入段落」气泡。 */
+      function snapshotForAction() {
+        const selection = annotationSelectionSnapshot(rootRef.current, body, renderedText, section);
+        if (selection) return selection;
+        return bubble?.mode === 'menu' && !window.getSelection?.()?.toString() ? bubble : null;
+      }
       function openSelectionBubble() {
-        const snapshot = annotationSelectionSnapshot(rootRef.current, body, renderedText);
-        if (snapshot === null) { return; }
+        const snapshot = annotationSelectionSnapshot(rootRef.current, body, renderedText, section);
+        if (snapshot === null) { setBubble(null); return; }
         rememberBubbleKey({ mode: 'menu', anchor: snapshot.anchor, rect: snapshot.rect });
       }
       function surfaceKeyUp(event) {
@@ -2075,8 +2169,8 @@ window.__ModuleLoader__.load({
       }
       // 「高亮」按钮：一键默认淡黄，不弹输入框（用户 2026-11-17 拍板）
       // 2026-11-18 用户定：不再把选中原文当批注内容，直接命名「高亮N」（每份讲义各自从 1 数）。
-      async function applyQuickHighlight() {
-        const current = bubble;
+      async function applyQuickHighlight(snapshot) {
+        const current = snapshot?.anchor ? snapshot : bubble;
         if (current === null || current === undefined || current.anchor === undefined) {
           setStatus('先在正文里选中一段文字');
           return;
@@ -2145,8 +2239,9 @@ window.__ModuleLoader__.load({
         });
       }
       function fallbackEntry(type) {
-        const snapshot = annotationSelectionSnapshot(rootRef.current, body, renderedText);
+        const snapshot = snapshotForAction();
         if (snapshot === null) { setStatus('先在正文里选中一段文字，再点这里'); return; }
+        if (type === 'highlight') return applyQuickHighlight(snapshot);
         rememberBubbleKey({ mode: 'compose', anchor: snapshot.anchor, rect: snapshot.rect, type, draft: '' });
       }
       function closeBubble() {
@@ -2356,7 +2451,7 @@ window.__ModuleLoader__.load({
           ref: rootRef,
           onMouseUp: openSelectionBubble,
           onKeyUp: surfaceKeyUp,
-        }, ...annotationHighlightNodes(body, plan))
+        }, ...annotationMarkedNodes([body], plan.filter(m => m.state === 'found' || m.state === 'fuzzy'), { onMarkClick: openNoteBubble }))
         : h('div', {
           className: 'sa-reading',
           style: MATERIAL_READING_STYLE,
@@ -2526,6 +2621,8 @@ window.__ModuleLoader__.load({
 
       const entryButton = (type, label, title) => h('button', {
         className: 'sa-btn sa-annotation-entry',
+        type: 'button', disabled: saving, 'data-annotation-guard': '1',
+        onMouseDown: stopBubbleMouseDown,
         'data-type': type,
         title,
         onClick: () => fallbackEntry(type),
@@ -2546,7 +2643,7 @@ window.__ModuleLoader__.load({
               title: '撤销最近一步（会话内最多 20 步，不建版本库）',
               onClick: undo,
             }, `撤销 (${history.length})`)),
-          status === '' ? null : h('div', { className: 'sa-annotation-status' }, status)),
+          status === '' ? null : h('div', { className: 'sa-annotation-status', role:'status' }, status)),
         pending.length === 0 ? null : h('div', { className: 'sa-annotation-pending', 'data-count': String(pending.length) },
           h('div', { className: 'sa-annotation-pending-title' }, `待处理批注 (${pending.length})`),
           ...pending.map((item, index) => h('div', {
@@ -3295,6 +3392,15 @@ window.__ModuleLoader__.load({
 /* 尺寸：sm 28 / lg 44（md 为默认 36）；sm 用 12px 字，lg 用 16px 字 */
 .sa-btn.sm{height:var(--sa-ctl-h-sm);padding:0 var(--sa-space-2);font-size:var(--sa-fs-t1)}
 .sa-btn.lg{height:var(--sa-ctl-h-lg);padding:0 var(--sa-space-5);font-size:var(--sa-fs-t3);border-radius:var(--sa-r2,var(--dsw-radius-md,8px))}
+/* ── 折叠区（P1 信息层级 · 折叠与摘要，2026-12-17）：入口是整行 <button>，收起行自证「名称 · 数量」；
+   只复用 P0 令牌，不新增字面尺寸、阴影或动效。 ── */
+.sa-fold-row{display:flex;align-items:center;gap:var(--sa-space-2)}
+.sa-fold-head{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:var(--sa-space-2);width:100%;box-sizing:border-box;min-height:var(--sa-ctl-h-md);padding:var(--sa-space-1) var(--sa-space-2);border:0;border-radius:var(--sa-r1,var(--dsw-radius-sm));background:transparent;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:var(--sa-fs-t3);font-weight:600;line-height:1.5;text-align:left;cursor:pointer}
+.sa-fold-head:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
+.sa-fold-head:focus-visible{outline:var(--sa-space-1) solid var(--sa-focus-ring);outline-offset:var(--sa-space-1)}
+.sa-fold-caret{flex:none;font-size:var(--sa-fs-t2);color:var(--dsw-alias-label-secondary)}
+.sa-fold-title{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.sa-fold-body{margin-top:var(--sa-space-2)}
 
 
 
@@ -3414,7 +3520,10 @@ textarea.sa-input{height:auto;min-height:calc(1.5em * 3 + var(--sa-space-2) * 2)
 /* 「今日日程」四分类横向版块（2026-11-19 A2 卡）：一张卡里横排 4 个版块，窄了就降 2 / 1 列。
    容器查询按**面板宽度**算（.sa-root 已经是 inline-size 容器），不是浏览器窗口宽度 ——
    插件停靠在侧边栏时窗口很宽但面板很窄，用 @media 会一直以为是 4 列而挤成一团。 */
-.sa-cat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
+/* 2026-12-17：分类只在展开时才铺格子，空分类不再占一整列 —— 用 auto-fit，1~4 块都不留白。 */
+.sa-cat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;align-items:start}
+.sa-cat-chips{display:flex;flex-wrap:wrap;gap:var(--sa-space-2);margin:var(--sa-space-2) 0}
+.sa-plan-more{margin-top:var(--sa-space-2)}
 .sa-cat{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--sa-r2,var(--dsw-radius-md,8px));padding:var(--sa-space-3);background:var(--dsw-alias-bg-base);min-width:0}
 .sa-cat-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
 .sa-cat-item{border-top:1px solid var(--dsw-alias-border-l1);padding:var(--sa-space-2) 0}
@@ -3539,7 +3648,9 @@ textarea.sa-input{height:auto;min-height:calc(1.5em * 3 + var(--sa-space-2) * 2)
 .sa-annotation-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .sa-annotation-entry{min-height:2.2em;padding:.25em .7em}
 .sa-annotation-status{color:var(--dsw-alias-label-secondary);margin:.25em 0}
-.sa-annotation-mark{border-radius:var(--sa-r1,var(--dsw-radius-sm,4px));padding:0 1px;cursor:pointer;background:transparent;color:inherit}
+.sa-reader-pane .sa-annotation-status[role="status"]{position:fixed;z-index:2147483010;top:112px;left:50%;transform:translateX(-50%);max-width:80vw;padding:8px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);pointer-events:none}
+.sa-reader-pane .sa-annotation-bubble{z-index:2147483007;max-height:70vh;overflow:auto}
+.sa-annotation-mark{padding:0;cursor:pointer;background:transparent;color:inherit}
 .sa-annotation-mark.sa-annotation-found{box-shadow:inset 0 -2px var(--dsw-alias-brand-primary)}
 /* 2026-11-18：有自带底色的标记（选了色的高亮/纯色批注）不要再叠一条「等下划线」的 inset 阴影，
    否则用户会以为高亮自带了橘色/蓝色下划线、还删不掉（那条下划线根本不是 underline 样式，是阴影）。 */
@@ -3625,27 +3736,41 @@ textarea.sa-input{height:auto;min-height:calc(1.5em * 3 + var(--sa-space-2) * 2)
 .sa-learning-layout{display:grid;grid-template-columns:minmax(270px,32%) minmax(0,1fr);gap:16px;align-items:stretch;height:clamp(420px,72vh,860px);margin-bottom:18px;min-width:0}
 .sa-browser-pane{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--sa-r3,var(--dsw-radius-lg,12px));background:var(--dsw-alias-bg-layer-1);overflow:hidden}
 .sa-browser-head{display:flex;flex-wrap:wrap;gap:8px;padding:var(--sa-space-4);border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center}
-.sa-browser-caption{width:100%;display:flex;flex-direction:column;gap:4px}
+.sa-browser-caption{width:100%;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.sa-browser-caption .sa-muted{flex:none}
 .sa-browser-caption strong{font-size:var(--sa-fs-t3);line-height:1.5}
 .sa-browser-caption .sa-muted{font-size:var(--sa-fs-t2)}
 .sa-browser-content{display:flex;flex-direction:column;min-height:0;flex:1}
-.sa-compact-scroll{overflow:auto;flex:1;min-height:0;padding:var(--sa-space-3);scrollbar-gutter:stable;overscroll-behavior:auto}
-.sa-compact-tree,.sa-compact-children{margin:0;padding:0;list-style:none}
-.sa-compact-children{margin-left:8px;padding-left:12px;border-left:1px solid var(--dsw-alias-border-l1)}
+.sa-compact-scroll{overflow:auto;flex:1;min-height:0;padding:0 var(--sa-space-2);scrollbar-gutter:stable;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:64px}
+.sa-compact-tree{display:flow-root;margin:0;padding:0;list-style:none}
 .sa-compact-toggle,.sa-compact-point{display:flex;align-items:flex-start;gap:6px;width:100%;box-sizing:border-box;appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;font:inherit;font-size:var(--sa-fs-t3);line-height:1.6;padding:var(--sa-space-2);cursor:pointer;border-radius:var(--sa-r1,var(--dsw-radius-sm,4px))}
 .sa-compact-toggle:hover,.sa-compact-point:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
-.sa-compact-name,.sa-compact-point>span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
-.sa-compact-arrow,.sa-compact-dot{flex:none;width:12px;color:var(--dsw-alias-label-secondary)}
-.sa-compact-count{font-size:var(--sa-fs-t2);color:var(--dsw-alias-label-secondary);flex:none;padding-top:2px}
-.sa-compact-branch[data-kind="course"]>.sa-compact-toggle{font-size:var(--sa-fs-t3);font-weight:700;padding-bottom:10px}
-.sa-compact-branch[data-kind="chapter"]>.sa-compact-toggle{font-size:var(--sa-fs-t3);font-weight:650}
-.sa-compact-branch[data-kind="section"]>.sa-compact-toggle{font-weight:600}
+.sa-compact-name,.sa-compact-leaf .sa-compact-point>span:last-child{flex:1;min-width:0;overflow-wrap:anywhere;text-wrap:pretty}
+.sa-compact-arrow{flex:none;width:12px;color:var(--dsw-alias-label-secondary)}
+.sa-compact-count,.sa-compact-serial{font-size:var(--sa-fs-t1);font-weight:500;color:var(--dsw-alias-label-secondary);flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sa-compact-serial{width:var(--sa-ctl-h-sm);text-align:center}
 .sa-compact-point[aria-current="true"]{box-shadow:inset 3px 0 var(--dsw-alias-brand-primary);font-weight:650;padding-left:8px}
 /* 章行拆成「箭头按钮 + 名称按钮」（2026-10-29 用户定）：左边管展开，右边点一下在阅读区打开该章讲义，两件事互不干扰 */
-.sa-compact-row{display:flex;align-items:flex-start;gap:2px}
+.sa-compact-row{display:flex;align-items:baseline;gap:2px;border:1px solid transparent;border-radius:var(--sa-r1,var(--dsw-radius-sm,4px))}
 .sa-compact-arrow-btn{flex:none;appearance:none;border:0;background:transparent;color:inherit;font:inherit;width:var(--sa-ctl-h-sm);height:var(--sa-ctl-h-sm);min-height:var(--sa-ctl-h-sm);padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer;border-radius:var(--sa-r1,var(--dsw-radius-sm,4px))}
 .sa-compact-arrow-btn:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
-.sa-compact-row>.sa-compact-point{flex:1;min-width:0}
+.sa-compact-row>.sa-compact-point{flex:1;min-width:0;align-items:baseline}
+.sa-compact-branch{margin:2px 0}
+.sa-compact-branch[data-kind="chapter"]>.sa-compact-row{background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 50%,transparent)}
+.sa-compact-branch[data-in-path] .sa-compact-arrow,.sa-compact-leaf [aria-current] .sa-compact-serial{color:var(--sa-art-accent,var(--dsw-alias-brand-primary));font-weight:700}
+.sa-compact-branch[data-pinned]{position:sticky;top:0;bottom:0;z-index:2;background:Canvas;color-scheme:light;border-radius:var(--dsw-radius-sm,6px)}
+body[data-ds-dark-theme] .sa-compact-branch[data-pinned]{color-scheme:dark}
+.sa-compact-branch[data-pinned]>.sa-compact-row{border-color:var(--sa-art-accent,var(--dsw-alias-brand-primary));background:color-mix(in srgb,var(--sa-art-accent,var(--dsw-alias-brand-primary)) 14%,Canvas)}
+.sa-compact-branch[data-pinned] .sa-compact-point{font-weight:650}
+.sa-compact-branch[data-kind="chapter"]>.sa-compact-row>.sa-compact-point{font-weight:650}
+.sa-compact-branch[data-kind="section"]>.sa-compact-row>.sa-compact-point{font-size:var(--sa-fs-t2);font-weight:600}
+.sa-compact-leaf{margin:2px 0}
+.sa-compact-leaf .sa-compact-point{padding-left:1px;gap:10px;align-items:baseline;font-size:var(--sa-fs-t2)}
+.sa-compact-trail{width:100%;white-space:nowrap;overflow-x:auto;scrollbar-width:thin;color:var(--dsw-alias-label-secondary);font-size:var(--sa-fs-t2);line-height:1.6}
+.sa-browser-context{width:100%;min-width:0}
+.sa-browser-context-value{appearance:none;border:none;cursor:pointer;width:100%;display:block;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:transparent;padding:0;line-height:1.6;color:var(--dsw-alias-label-primary);font-size:var(--sa-fs-t2);font-weight:600}
+.sa-browser-context-value:enabled:hover{text-decoration:underline}
+.sa-browser-context-value:disabled{cursor:default}
 /* 树视图的章行：点名称读讲义，箭头单独负责展开；打开着的章用左侧竖条标出来 */
 .sa-tree-row[data-active="true"]{box-shadow:inset 3px 0 var(--dsw-alias-brand-primary)}
 .sa-tree-row[data-active="true"]>.sa-grow{font-weight:650}
@@ -4375,6 +4500,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
 .sa-fh-chip[aria-expanded="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-state-business-primary)}
 .sa-fh-more{width:var(--sa-ctl-h-sm);height:var(--sa-ctl-h-sm);min-width:var(--sa-ctl-h-sm);min-height:var(--sa-ctl-h-sm);box-sizing:border-box;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
 .sa-fh-more svg{display:block;width:15px;height:var(--sa-space-4)}
+.sa-focus-chat-hide{flex:0 0 auto;height:var(--sa-ctl-h-sm);min-height:var(--sa-ctl-h-sm);padding:0 var(--sa-space-2);font-size:var(--sa-fs-t1);border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.sa-focus-chat-hide:hover{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 /* 浮层列表（模型 / 会话）与「⋯」菜单：absolute 贴着 head 下沿，点外面或 Esc 关闭。 */
 .sa-fh-pop{position:absolute;top:calc(100% + 4px);right:8px;z-index:6;display:flex;flex-direction:column;gap:2px;min-width:200px;max-width:min(280px,calc(100% - 16px));max-height:min(320px,60vh);overflow:auto;padding:var(--sa-space-2);box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--sa-r2,var(--dsw-radius-md,8px));background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px color-mix(in srgb,var(--dsw-alias-label-primary) 18%,transparent)}
 .sa-fh-pop-search{width:100%;box-sizing:border-box;font-size:var(--sa-fs-t2);font-family:inherit}
@@ -4521,13 +4648,6 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
 .sa-root:has(.sa-reader-pane[data-study-mode="true"][data-eye-care="true"]) .sa-error-actions .sa-btn.primary{background:color-mix(in srgb,var(--sa-eye-fg) 16%,transparent);border-color:var(--sa-eye-fg);box-shadow:none}
 @media print{.sa-assist{display:none !important}}
 
-/* 零动效统一规则（P0 卡 §5 T6，放 CSS 末尾）：降级时只保留状态切换结果，不做过渡与关键帧动画 */
-@media (prefers-reduced-motion: reduce){
-  .sa-root *, .sa-root *::before, .sa-root *::after{
-    animation-duration:.01ms!important; animation-iteration-count:1!important;
-    transition-duration:.01ms!important; scroll-behavior:auto!important;
-  }
-}
 /* ══ T7 打印补缺（P0 卡 §5 T7）：已有打印规则不动，只补「藏控件 / 白底深字 / 关动画」缺口 ══ */
 @media print{
   .sa-btn{display:none!important}
@@ -4535,6 +4655,402 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
   .sa-theme-btn,.sa-density-switch,.sa-focus-header,.sa-assist,.sa-assist-fab,.sa-focus-chat,.sa-focus-stub,.sa-focus-boundary,.sa-read-splitter{display:none!important}
   .sa-root,.sa-card,.sa-reading{background:#fff!important;color:#000!important}
   .sa-root *{animation:none!important;transition:none!important}
+}
+
+/* ── 页面艺术风格（2026-12-21：今日 B、知识点 C、沉浸阅读 A） ──
+   颜色从宿主明暗令牌派生，页面切换时由 MainPanel 选回该页默认风格。 */
+.sa-root[data-sa-art-style]{
+  --sa-art-accent:var(--dsw-alias-brand-primary);
+  --sa-art-tint:color-mix(in srgb,var(--sa-art-accent) 7%,var(--dsw-alias-bg-layer-2));
+  --sa-art-line:color-mix(in srgb,var(--sa-art-accent) 30%,var(--dsw-alias-border-l1));
+  --sa-art-paper:color-mix(in srgb,var(--dsw-static-neutral-bluish-00,#fff) 96%,var(--dsw-alias-state-warn-primary));
+}
+body[data-ds-dark-theme] .sa-root[data-sa-art-style]{--sa-art-paper:color-mix(in srgb,var(--dsw-static-neutral-bluish-875,#232324) 96%,var(--dsw-alias-state-warn-primary))}
+.sa-root[data-sa-art-style="study"]{--sa-art-accent:color-mix(in srgb,var(--dsw-alias-brand-primary) 72%,var(--dsw-alias-state-warn-primary))}
+.sa-root[data-sa-art-style="space"]{--sa-art-accent:var(--dsw-alias-brand-primary)}
+.sa-root[data-sa-art-style="dawn"]{--sa-art-accent:color-mix(in srgb,var(--dsw-alias-state-success-primary) 76%,var(--dsw-alias-brand-primary))}
+.sa-root[data-sa-page="today"] .sa-tab[aria-selected="true"],
+.sa-root[data-sa-page="knowledge"] .sa-tab[aria-selected="true"]{color:var(--sa-art-accent)}
+.sa-root[data-sa-page="today"] .sa-tab[aria-selected="true"]::after,
+.sa-root[data-sa-page="knowledge"] .sa-tab[aria-selected="true"]::after{background:var(--sa-art-accent)}
+.sa-root[data-sa-art-style="study"] :is(.sa-head h2,.sa-card h3,.sa-section-title){
+  font-family:"Noto Serif CJK SC","Source Han Serif SC","Songti SC","SimSun",serif;letter-spacing:.02em;
+}
+.sa-root[data-sa-art-style="study"] .sa-card{
+  border-color:var(--sa-art-line);border-top:2px double var(--sa-art-line);border-radius:max(var(--dsw-radius-lg,12px),14px);background:var(--sa-art-paper);
+}
+.sa-root[data-sa-art-style="space"]>.sa-body{
+  background-image:linear-gradient(90deg,color-mix(in srgb,var(--sa-art-accent) 3%,transparent) 1px,transparent 1px),linear-gradient(color-mix(in srgb,var(--sa-art-accent) 3%,transparent) 1px,transparent 1px);
+  background-size:36px 36px;
+}
+.sa-root[data-sa-art-style="dawn"] .sa-card{
+  border-color:var(--sa-art-line);border-radius:max(var(--dsw-radius-lg,12px),20px);
+  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 88%,var(--sa-art-tint));
+}
+.sa-root[data-sa-art-style="dawn"] .sa-card>.sa-dock:first-child>.sa-grow:first-child{color:var(--sa-art-accent)}
+.sa-art-switch{display:inline-flex;align-items:center;gap:var(--sa-space-1);flex:0 0 auto}
+.sa-art-switch-label{font-size:var(--sa-fs-t1);font-weight:600;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sa-art-switch-options{display:inline-flex;align-items:center;gap:var(--sa-space-1);padding:var(--sa-space-1);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1)}
+.sa-art-switch-option{min-width:var(--sa-ctl-h-sm);height:var(--sa-ctl-h-sm);padding:0 var(--sa-space-2);border-color:transparent;color:var(--dsw-alias-label-secondary);font-weight:600}
+.sa-art-switch-option[aria-pressed="true"]{border-color:var(--sa-art-line);background:var(--sa-art-tint);color:var(--dsw-alias-label-primary);font-weight:750;box-shadow:inset 0 -3px var(--sa-art-accent)}
+.sa-art-switch.compact{display:flex;flex-direction:column;align-items:stretch;gap:var(--sa-space-1);width:100%}
+.sa-art-switch.compact .sa-art-switch-label{font-size:var(--sa-fs-t1)}
+.sa-art-switch.compact .sa-art-switch-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.sa-art-switch.compact .sa-art-switch-option{min-width:0;width:100%;padding:0}
+
+/* 今日首屏沿用原型的轨道封面和双栏摘要，容器宽度取实际面板。 */
+.sa-root[data-sa-page="today"]>.sa-body{container-type:inline-size}
+.sa-root[data-sa-page="today"]>.sa-body>div{max-width:1200px;margin-inline:auto}
+.sa-today-overview{--sa-cover:var(--sa-art-accent);margin-bottom:20px}
+.sa-resume-cover,.sa-overview-box{border:1px solid var(--sa-art-line);border-top:2px solid var(--sa-cover);background:var(--dsw-alias-bg-layer-2);border-radius:max(var(--dsw-radius-md,8px),10px);overflow:hidden;min-width:0}
+.sa-resume-cover{display:grid;grid-template-columns:minmax(0,1fr) 37%}
+.sa-resume-copy{padding:clamp(24px,4cqi,40px);align-self:center;overflow-wrap:anywhere}
+.sa-resume-copy strong{display:flex;align-items:center;gap:10px;color:var(--sa-cover);font-size:14px}
+.sa-resume-copy strong:before{content:"";width:12px;height:16px;background:currentColor;clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%)}
+.sa-resume-copy h2{color:var(--dsw-alias-label-primary);font-size:clamp(24px,3cqi,32px);line-height:1.38;margin:16px 0 10px;text-wrap:balance}
+.sa-resume-copy .sa-btn.primary{margin-top:24px;padding:0 22px;min-height:44px;font-size:16px;font-weight:600}
+.sa-resume-art{position:relative;background-color:color-mix(in srgb,var(--sa-cover) 13%,var(--dsw-alias-bg-layer-2));color:var(--sa-cover);overflow:hidden}
+.sa-resume-art svg{position:absolute;inset:0;width:100%;height:100%}
+.sa-root[data-sa-art-style="space"] .sa-resume-cover,.sa-root[data-sa-art-style="space"] .sa-resume-art{
+  background-image:linear-gradient(90deg,color-mix(in srgb,var(--sa-cover) 5%,transparent) 1px,transparent 1px),linear-gradient(color-mix(in srgb,var(--sa-cover) 5%,transparent) 1px,transparent 1px);background-size:28px 28px}
+.sa-overview-pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px}
+.sa-overview-box{padding:20px 26px}
+.sa-overview-box h3{display:flex;align-items:center;gap:10px;font-size:20px;margin:0 0 12px}
+.sa-overview-box h3:before{content:"";width:18px;height:12px;background:repeating-linear-gradient(110deg,var(--sa-cover) 0 3px,transparent 3px 6px)}
+.sa-overview-box h3 button{font:inherit;color:inherit;border:0;padding:0;background:transparent;cursor:pointer}
+.sa-overview-box h3 button:hover{color:var(--sa-cover)}
+.sa-overview-row{display:flex;align-items:baseline;gap:16px;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0;font-size:14px;overflow-wrap:anywhere}
+.sa-overview-row time{flex:none;color:var(--sa-cover);font-variant-numeric:tabular-nums}
+@container(max-width:680px){.sa-overview-pair{grid-template-columns:1fr;gap:12px}.sa-resume-cover{grid-template-columns:1fr}.sa-resume-art{display:none}}
+@media print{.sa-resume-art,.sa-resume-copy button{display:none}}
+
+/* B · 深空研究室 */
+.sa-root[data-sa-page="today"][data-sa-art-style="space"]>.sa-head{
+  background-image:linear-gradient(90deg,color-mix(in srgb,var(--sa-art-accent) 5%,transparent) 1px,transparent 1px),linear-gradient(color-mix(in srgb,var(--sa-art-accent) 5%,transparent) 1px,transparent 1px);
+  background-size:28px 28px;
+}
+.sa-root[data-sa-page="today"][data-sa-art-style="space"]>.sa-body{
+  background-image:radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--sa-art-accent) 7%,transparent),transparent 48%);
+  background-repeat:no-repeat;
+}
+.sa-root[data-sa-page="today"][data-sa-art-style="space"] .sa-card:not([data-sa-plan="daily"]){border-radius:max(var(--dsw-radius-md,8px),10px)}
+.sa-root[data-sa-page="today"][data-sa-art-style="space"] [data-sa-plan="daily"]{
+  border-color:var(--sa-art-line);border-top:3px solid var(--sa-art-accent);border-radius:max(var(--dsw-radius-md,8px),10px);
+  background-image:radial-gradient(circle at 100% 0%,transparent 0 8rem,color-mix(in srgb,var(--sa-art-accent) 18%,transparent) calc(8rem + 1px) calc(8rem + 2px),transparent calc(8rem + 3px)),linear-gradient(90deg,color-mix(in srgb,var(--sa-art-accent) 4%,transparent) 1px,transparent 1px),linear-gradient(color-mix(in srgb,var(--sa-art-accent) 4%,transparent) 1px,transparent 1px);
+  background-size:100% 100%,28px 28px,28px 28px;background-repeat:no-repeat,repeat,repeat;
+}
+.sa-root[data-sa-page="today"][data-sa-art-style="space"] [data-sa-plan="daily"] .sa-dock h3{letter-spacing:.01em}
+.sa-root[data-sa-page="today"][data-sa-art-style="space"] .sa-cat-time,
+.sa-root[data-sa-page="today"][data-sa-art-style="space"] .sa-stat b{font-variant-numeric:tabular-nums}
+
+/* C · 自然晨光：知识树和当前点共享柔和绿色强调，目录仍使用可读的宿主文字色。 */
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-browser-pane{
+  border-color:var(--sa-art-line);border-radius:max(var(--dsw-radius-lg,12px),20px);
+  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 82%,var(--sa-art-tint));
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-compact-point[aria-current="true"]{
+  background:var(--sa-art-tint);box-shadow:inset 3px 0 var(--sa-art-accent);color:var(--dsw-alias-label-primary);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-kp-bar{border-color:var(--sa-art-line)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-kp-seg{background:var(--sa-art-accent)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-node-detail,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-kp-view>.sa-card{border-color:var(--sa-art-line);border-radius:max(var(--dsw-radius-lg,12px),20px)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-kp-related{border-color:var(--sa-art-line)!important;border-radius:max(var(--dsw-radius-lg,12px),20px)!important;background:var(--sa-art-tint)!important}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-kp-resume{border-color:var(--sa-art-line);background:var(--sa-art-tint);border-radius:999px}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-browser-head{border-color:var(--sa-art-line)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]){
+  --sa-focus-paper:var(--dsw-alias-bg-layer-1);--sa-focus-paper-base:var(--dsw-alias-bg-layer-1);
+  background-color:var(--dsw-alias-bg-layer-1);background-image:linear-gradient(90deg,color-mix(in srgb,var(--sa-art-accent) 8%,transparent) 1px,transparent 1px),linear-gradient(color-mix(in srgb,var(--sa-art-accent) 8%,transparent) 1px,transparent 1px);background-size:32px 32px;
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-header,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-chat{background-color:var(--dsw-alias-bg-layer-1);border-color:var(--sa-art-line)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-les-title,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-detail-title{font-family:ui-monospace,Consolas,monospace;letter-spacing:.03em;color:var(--sa-art-accent)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-section-title{border-left:3px solid var(--sa-art-accent);padding-left:var(--sa-space-2);color:var(--sa-art-accent)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-card,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="space"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-node-detail{border-color:var(--sa-art-line);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 88%,var(--sa-art-tint))}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]){
+  --sa-focus-paper:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 94%,var(--dsw-alias-state-success-primary));--sa-focus-paper-base:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 94%,var(--dsw-alias-state-success-primary));
+  background-color:var(--sa-focus-paper);background-image:none;
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-header,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-chat{background-color:var(--sa-focus-paper);border-color:var(--sa-art-line)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-section-title{color:var(--sa-art-accent);border-bottom:2px solid var(--sa-art-line);padding-bottom:var(--sa-space-1)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-card,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="dawn"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-node-detail{border-color:var(--sa-art-line);background:color-mix(in srgb,var(--sa-focus-paper) 82%,var(--sa-art-tint))}
+
+/* A · 静谧书房：沉浸阅读铺满视口，以暖纸、书籍标题字形和细分隔线承托长文。 */
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]){
+  position:fixed;inset:0;width:100vw;height:100dvh;min-height:100dvh;overflow:auto;overscroll-behavior:contain;
+  --sa-focus-paper:var(--sa-art-paper);--sa-focus-paper-base:var(--sa-art-paper);
+  background-color:var(--sa-art-paper);background-image:none;border-radius:min(var(--dsw-radius-sm,4px),0px);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-card,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-node-detail{
+  border-color:transparent;border-radius:max(var(--dsw-radius-lg,12px),14px);background:transparent;box-shadow:none;
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-les-pane{
+  background:var(--sa-art-paper);color:var(--dsw-alias-label-primary);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-les-head,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-node-detail>.sa-dock:first-child{
+  border-color:var(--sa-art-line);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-reading,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-les-screen{
+  max-width:72ch;margin-left:auto;margin-right:auto;line-height:1.85;
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-detail-title,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-les-title,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-section-title{
+  font-family:"Noto Serif CJK SC","Source Han Serif SC","Songti SC","SimSun",serif;font-weight:650;letter-spacing:.02em;
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-section-title{
+  display:flex;align-items:center;gap:var(--sa-space-2);color:var(--sa-art-accent);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-section-title::before{
+  content:"";width:var(--sa-space-2);height:var(--sa-space-2);flex:none;background:var(--sa-art-accent);transform:rotate(45deg);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-header{
+  background-color:var(--sa-art-paper);background-image:none;border-right-color:var(--sa-art-line);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-chat{
+  top:0;background-color:var(--sa-art-paper);border-left-color:var(--sa-art-line);border-radius:min(var(--dsw-radius-sm,4px),0px);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-chat-head,
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-focus-chat-compose{
+  background-color:var(--sa-art-paper);border-color:var(--sa-art-line);
+}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-study-footer{border-color:var(--sa-art-line)}
+.sa-root[data-sa-page="knowledge"][data-sa-art-style="study"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]) .sa-art-switch-options{background:color-mix(in srgb,var(--sa-art-paper) 90%,var(--dsw-alias-bg-layer-1));}
+
+/* 全屏三栏在窄视口保留阅读区，栏宽按现有拖拽变量收缩；艺术风格选择仍可在左栏键盘操作。 */
+@media (max-width:720px){
+  .sa-root[data-sa-page="knowledge"] .sa-reader-pane[data-study-mode="true"]:not([data-eye-care="true"]){height:100dvh;min-height:100dvh}
+  .sa-root[data-sa-page="knowledge"] .sa-focus-chat{top:0}
+  .sa-root[data-sa-page="knowledge"] .sa-focus-header[data-focus-three-col="true"] .sa-art-switch-options{gap:2px;padding:2px}
+}
+@media print{
+  .sa-art-switch{display:none!important}
+  .sa-root[data-sa-page="knowledge"] .sa-reader-pane[data-study-mode="true"]{position:static!important;width:auto!important;height:auto!important;min-height:0!important;padding:0!important;overflow:visible!important}
+}
+/* 零动效统一规则（P0 卡 §5 T6）：将上述所有视觉规则统一压成即时切换。 */
+/* 讲义与知识点共用沉浸页，普通详情和资料页保持宿主样式。 */
+@media screen{
+.sa-knowledge-page[data-book]{
+ --book-bg:var(--dsw-alias-bg-layer-1);--book-panel:var(--dsw-alias-bg-layer-2);--book-page:var(--book-panel);
+ --book-ink:var(--dsw-alias-label-primary);--book-muted:var(--dsw-alias-label-secondary);--book-line:var(--dsw-alias-border-l1);
+ --book-color:var(--sa-art-accent);--book-tint:var(--sa-art-tint);--book-top:55px;
+ --book-serif:"Source Han Serif SC","Noto Serif CJK SC","Songti SC","SimSun",serif;
+}
+.sa-knowledge-page[data-book="study"]{
+ --book-bg:#f4efe5;--book-panel:#fffbf3;--book-page:#fffaf0;--book-ink:#493e33;--book-muted:#705f50;
+ --book-line:#dfcfb7;--book-color:#904529;--book-tint:#eee1cb;
+}
+body[data-ds-dark-theme] .sa-knowledge-page[data-book="study"]:not([data-night="false"]),.sa-knowledge-page[data-book="study"][data-night="true"]{
+ --book-bg:#211e1b;--book-panel:#2c2824;--book-page:#292521;--book-ink:#d6c9b9;--book-muted:#c8baa8;
+ --book-line:#554638;--book-color:#efb68e;--book-tint:#433228;
+}
+.sa-knowledge-page[data-book="space"]{
+ --book-bg:#eef3fa;--book-panel:#f8fbff;--book-page:#f6f9ff;--book-ink:#30425d;--book-muted:#465d78;
+ --book-line:#c9d7ea;--book-color:#234fa1;--book-tint:#dce9ff;--book-serif:"Microsoft YaHei UI",sans-serif;
+}
+body[data-ds-dark-theme] .sa-knowledge-page[data-book="space"]:not([data-night="false"]),.sa-knowledge-page[data-book="space"][data-night="true"]{
+ --book-bg:#0d1422;--book-panel:#141f32;--book-page:#131e2e;--book-ink:#c2d0e3;--book-muted:#a8bbd5;
+ --book-line:#2c425e;--book-color:#90caff;--book-tint:#1b3454;
+}
+.sa-knowledge-page[data-book="dawn"]{
+ --book-bg:#edf3ea;--book-panel:#fcfcf6;--book-page:#f7faf1;--book-ink:#334b40;--book-muted:#536a5d;
+ --book-line:#cadbcf;--book-color:#246449;--book-tint:#dcecdf;--book-serif:"Microsoft YaHei","PingFang SC",sans-serif;
+}
+body[data-ds-dark-theme] .sa-knowledge-page[data-book="dawn"]:not([data-night="false"]),.sa-knowledge-page[data-book="dawn"][data-night="true"]{
+ --book-bg:#16231f;--book-panel:#1c2e28;--book-page:#202f29;--book-ink:#c7d9cc;--book-muted:#b2cbbd;
+ --book-line:#38584a;--book-color:#9edbbd;--book-tint:#284639;
+}
+[data-book] :is(.sa-book-strip,.sa-book-page,.sa-study-header,.sa-focus-chat){
+ box-sizing:border-box;color:var(--book-ink);font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+ --dsw-alias-label-primary:var(--book-ink);--dsw-alias-label-secondary:var(--book-muted);--dsw-alias-label-tertiary:var(--book-muted);
+ --dsw-alias-bg-layer-1:var(--book-bg);--dsw-alias-bg-layer-2:var(--book-panel);--dsw-alias-border-l1:var(--book-line);
+ --dsw-alias-brand-primary:var(--book-color);--sa-art-accent:var(--book-color);--sa-focus-paper:var(--book-page);
+}
+[data-book] .sa-reader-pane[data-study-mode="true"][data-focus-three-col="true"]{padding:var(--book-top) var(--sa-focus-chat) 0 var(--sa-focus-rail)!important;overflow:hidden!important;background:var(--book-page)!important}
+[data-book] .sa-book-strip,[data-book] .sa-book-tools,[data-book] .sa-book-bottom{display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid var(--book-line);font-size:14px;background:var(--book-panel)}
+[data-book] .sa-book-strip{position:fixed;inset:0 0 auto;height:var(--book-top);z-index:2147483006;overflow-x:auto;white-space:nowrap}
+/* DSH 窗口右上角有原生窗口按钮，全屏时释放这段空间。 */
+[data-book] .sa-book-strip[data-windowed="true"]{padding-right:156px;-webkit-app-region:no-drag}
+[data-book] :is(.sa-book-strip,.sa-book-tools,.sa-book-bottom,.sa-book-toc,.sa-book-editions)>button,[data-book] .sa-study-header>button:not(.sa-btn){
+ font:500 14px/1.5 "Microsoft YaHei UI",sans-serif;color:inherit;cursor:pointer;background:transparent;padding:6px 12px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,6px);min-height:36px;white-space:nowrap}
+[data-book] :is(.sa-book-strip,.sa-book-tools,.sa-book-bottom,.sa-book-toc)>button:is(:hover,[aria-expanded="true"],[aria-current="true"]){background:var(--book-tint);color:var(--book-color)}
+[data-book] button.sa-book-outline{border-color:var(--book-muted)}
+[data-book] .sa-book-bottom button.sa-book-next{color:var(--book-panel);background:var(--book-color);padding-inline:22px;font-weight:700}
+[data-book] .sa-book-bottom button:disabled{opacity:.5;cursor:default}
+[data-book] .sa-book-trail{color:var(--book-muted);overflow:hidden;text-overflow:ellipsis}
+[data-book] .sa-book-page{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%;min-width:0;background:var(--book-page);border-inline:1px solid var(--book-line)}
+[data-book] :is(.sa-book-tools,.sa-book-bottom){background:color-mix(in srgb,var(--book-page) 75%,var(--book-bg));overflow-x:auto;white-space:nowrap}
+[data-book] .sa-book-tools button{padding-inline:8px}
+[data-book] .sa-book-bottom{justify-content:space-between;border-top:1px solid var(--book-line);border-bottom:0}
+[data-book] .sa-book-sheet{overflow:auto;overscroll-behavior:contain;padding:28px clamp(20px,3vw,48px);scrollbar-gutter:stable;outline-offset:-4px}
+[data-book] .sa-book-sheet>div{max-width:var(--sa-read-col,672px);margin-inline:auto}
+[data-book] .sa-book-kicker{font-size:12px;font-weight:700;color:var(--book-color)}
+[data-book] .sa-book-notice{position:sticky;top:0;background:var(--book-tint);padding:6px;font-size:14px}
+[data-book] .sa-book-strip .sa-art-switch-label{display:none}
+[data-book] .sa-book-strip .sa-art-switch-options{border-radius:var(--dsw-radius-sm,6px);border:1px solid var(--book-line);background:var(--book-bg)}
+[data-book] .sa-book-strip .sa-art-switch-option{color:var(--book-muted);white-space:nowrap;border-radius:var(--dsw-radius-sm,6px);font-weight:400;background:transparent;transition:none}
+[data-book] .sa-book-strip .sa-art-switch-option[aria-pressed="true"]{background:var(--book-tint);color:var(--book-color);border-color:var(--book-color);font-weight:700;box-shadow:none}
+[data-book] .sa-book-strip{gap:4px}
+[data-book] .sa-book-strip>button{padding-inline:8px}
+[data-book] .sa-book-tools strong{overflow:hidden;text-overflow:ellipsis;min-width:0}
+[data-book] .sa-book-tools button{flex:none}
+[data-book] .sa-book-bottom button.sa-book-next{min-height:44px}
+[data-book] .sa-book-bottom button.sa-book-next:after{content:"";display:inline-block;width:7px;height:7px;margin-left:14px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg)}
+[data-book] .sa-book-toc small,[data-book] .sa-book-toc span{display:block}
+[data-book] .sa-book-toc small{font-size:12px;margin-bottom:4px;color:var(--book-muted)}
+[data-book] .sa-book-toc [aria-current] small{color:inherit}
+[data-book] .sa-book-toc span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+[data-book] .sa-book-editions,[data-book] .sa-study-marks details{margin:0;width:100%;font-size:14px;color:var(--book-ink);border-top:1px solid var(--book-line)}
+[data-book] .sa-study-header summary{cursor:pointer;list-style:none;padding:14px 4px;font-weight:600}
+[data-book] .sa-study-header summary:after{content:"";display:inline-block;width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 0 3px 16px}
+[data-book] .sa-study-header details[open] summary:after{transform:rotate(225deg)}
+[data-book] .sa-study-header .sa-clock-tabs,[data-book] .sa-study-header .sa-clock-today{display:none}
+[data-book] .sa-study-header .sa-study-clock{background:var(--book-panel);border:1px solid var(--book-line);border-radius:var(--dsw-radius-sm,6px)}
+[data-book] .sa-book-clock-mode{align-self:start;width:140px;max-width:100%;min-height:38px;padding:0 10px;background:var(--book-panel);color:var(--book-ink);font-size:14px;border:1px solid var(--book-muted);border-radius:var(--dsw-radius-sm,6px)}
+[data-book] .sa-study-header .sa-clock-row{width:100%}
+[data-book] .sa-study-header .sa-clock-time{margin-right:auto}
+.sa-root [data-book] .sa-study-header .sa-clock-btn{background:transparent;color:var(--book-color);border:none}
+[data-book] .sa-book-sheet .sa-reading p{line-height:1.85!important;margin:0 0 16px!important}
+[data-book] .sa-book-break{display:block;height:16px}
+[data-book] .sa-book-sheet .sa-reading .sa-book-break+br{display:none}
+[data-book] .sa-book-compose-tools{display:flex;align-items:center;gap:12px;margin-bottom:12px;font-size:14px}
+[data-book] .sa-book-compose-tools label{position:relative;cursor:pointer;padding:4px 8px;border-radius:var(--dsw-radius-sm,6px)}
+[data-book] .sa-book-compose-tools label:focus-within{outline:2px solid var(--book-color)}
+[data-book] .sa-book-compose-tools label:hover{background:var(--book-tint)}
+[data-book] .sa-book-compose-tools input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+[data-book] .sa-focus-chat-head .sa-fh-chip .sa-fh-chip-text{display:block}
+[data-book] .sa-focus-chat-head .sa-fh-chip{max-width:39%;background:var(--book-panel);border-radius:var(--dsw-radius-sm,6px);height:var(--sa-ctl-h-md)}
+[data-book] .sa-study-header .sa-book-toc button{white-space:normal}
+[data-book] .sa-study-header .sa-book-toc button span{-webkit-line-clamp:1}
+[data-point-reader] .sa-study-header[data-focus-three-col]{gap:9px}
+[data-point-reader] .sa-study-header .sa-dock-annotation{order:-1;background:var(--book-panel);color:var(--book-ink);max-height:50vh;overflow:auto}
+[data-point-reader] .sa-study-header>:not(.sa-book-toc){flex:none}
+[data-point-reader] .sa-study-header .sa-book-toc{flex:1 1 auto;min-height:190px;max-height:none;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--book-line) transparent}
+[data-point-reader] .sa-study-header .sa-point-picker{position:relative;display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:32px;cursor:pointer;color:var(--book-muted);font:500 14px/1.5 "Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+[data-point-reader] .sa-point-picker:first-of-type{color:var(--book-ink);font:700 20px/1.45 var(--book-serif)}
+[data-point-reader] .sa-point-picker+.sa-point-picker{margin-top:-8px}
+[data-point-reader] .sa-point-picker:after{content:"";flex:none;width:6px;height:6px;transform:rotate(45deg);border:solid currentColor;border-width:0 1px 1px 0;margin:0 6px 4px 0}
+[data-point-reader] .sa-point-picker select{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;opacity:0}
+[data-point-reader] .sa-point-picker option{color:var(--book-ink);background:var(--book-panel);font:400 14px "Microsoft YaHei UI",sans-serif}
+[data-point-reader] .sa-point-picker:focus-within{outline:2px solid var(--book-color)}
+[data-point-reader] .sa-point-group{margin:0;border:0;border-top:1px solid var(--book-line);padding:0;background:transparent}
+[data-point-reader] .sa-study-header .sa-point-group-title{display:flex;align-items:center;gap:8px;position:sticky;top:0;z-index:1;padding:11px 4px;background:var(--book-bg);color:var(--book-ink);font:600 14px/1.55 "Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+[data-point-reader] .sa-study-header .sa-point-group-title:after{flex:none;margin:0 3px 3px 0;width:6px;height:6px;border-width:0 1px 1px 0}
+[data-point-reader] .sa-study-header .sa-point-group-title span{display:block;flex:1;text-wrap:balance}
+[data-point-reader] .sa-study-header .sa-point-group-title small{margin:0;font-size:12px}
+[data-point-reader] .sa-point-group[open] summary{color:var(--book-color)}
+[data-point-reader] .sa-point-group small{margin:0;white-space:nowrap;font-weight:400;font-variant-numeric:tabular-nums}
+[data-point-reader] .sa-study-header .sa-point-group button{appearance:none;box-sizing:border-box;display:grid;align-items:baseline;grid-template-columns:3ch minmax(0,1fr);gap:10px;text-align:left;width:100%;height:auto;padding:9px 10px;margin:2px 0;border:0;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--book-ink);font:400 14px/1.65 "Microsoft YaHei UI",sans-serif;cursor:pointer;scroll-margin-top:64px}
+[data-point-reader] .sa-study-header .sa-point-group button:hover{background:color-mix(in srgb,var(--book-tint) 48%,transparent)}
+[data-point-reader] .sa-study-header .sa-point-group button[aria-current]{background:var(--book-tint);box-shadow:inset 3px 0 var(--book-color);color:var(--book-color);font-weight:700}
+[data-point-reader] .sa-study-header .sa-point-group button span{display:block;overflow:visible;white-space:normal;overflow-wrap:anywhere;text-wrap:pretty}
+[data-point-reader] .sa-point-sources{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:12px 0 18px;border-bottom:1px solid var(--book-line);font-size:13px;color:var(--book-muted)}
+[data-point-reader] .sa-point-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;flex:1}
+[data-point-reader] .sa-point-tabs button{appearance:none;cursor:pointer;background:transparent;border:0;border-bottom:2px solid transparent;color:inherit;padding:8px 0;white-space:nowrap;font:inherit}
+[data-point-reader] .sa-point-tabs button[aria-pressed="true"]{border-color:currentColor;color:var(--book-color);font-weight:700}
+[data-point-reader] .sa-point-tabs small{font-size:12px}
+[data-point-reader] .sa-point-figures{margin:0}
+[data-point-reader] .sa-point-figures summary{cursor:pointer;padding:8px 0;color:var(--book-color)}
+[data-point-reader] .sa-point-figures[open]{width:100%}
+[data-point-reader] .sa-point-figures img{margin:auto}
+[data-book] .sa-book-toc button:focus-visible{outline:2px solid var(--book-color);outline-offset:-2px}
+[data-book] .sa-focus-chat .sa-focus-chat-input::placeholder{color:var(--book-muted)}
+[data-book] .sa-book-tools strong{font-weight:500}
+[data-book] .sa-book-sheet figure[data-figure-no] img{box-sizing:border-box}
+[data-book] .sa-book-sheet figure[data-figure-no] figcaption{color:var(--book-muted);text-align:center}
+[data-book] .sa-reader-pane[data-study-mode="true"]{scrollbar-gutter:auto}
+[data-book] .sa-book-sheet .sa-reading p strong{color:var(--book-color)}
+[data-book] .sa-focus-chat[hidden]{display:none!important}
+[data-book] .sa-focus-chat-inner .sa-focus-chat-head{padding:16px;gap:12px}
+[data-book] .sa-focus-chat-head .sa-focus-chat-title{font-size:20px}
+[data-book] .sa-focus-chat-log .sa-focus-chat-note:only-child{margin:0;padding:12px;background:var(--book-panel);color:var(--book-ink);font-size:14px;line-height:1.75;text-align:left;border:1px solid var(--book-line);border-radius:var(--dsw-radius-sm,6px)}
+[data-book] .sa-focus-chat .sa-focus-chat-compose{padding:16px;border-top:0}
+[data-book] .sa-focus-chat .sa-focus-chat-input{min-height:96px;padding:12px;border:1px solid var(--book-muted);background:var(--book-panel);font-size:14px}
+[data-book] .sa-focus-chat-actions .sa-btn.primary{min-height:var(--sa-ctl-h-lg);padding-inline:var(--sa-space-5)}
+[data-book] .sa-focus-chat-actions .sa-focus-chat-note{color:var(--book-muted)}
+.sa-root [data-book] .sa-book-sheet .sa-reading{max-height:none!important;max-width:100%!important;overflow:visible!important;border:0!important;padding:0!important;background:transparent!important;color:var(--book-ink)!important;line-height:1.85!important;text-wrap:pretty}
+[data-book] .sa-book-sheet [data-sa-heading]{font-family:var(--book-serif);letter-spacing:.02em}
+[data-book] .sa-book-sheet :is([data-sa-heading="1"],[data-sa-heading="2"]){font-size:1.375em!important;line-height:1.5!important;padding:0 0 16px!important;margin:12px 0 24px!important;border-top:0!important;border-bottom:1px solid var(--book-line)}
+[data-book] .sa-book-sheet [data-sa-heading="3"]{display:flex;align-items:center;gap:10px;border:0!important;padding:0!important;margin:28px 0 12px!important;color:var(--book-color)!important;font-size:1.0625em!important}
+[data-book] .sa-book-sheet [data-sa-heading="3"]:before{content:"";width:7px;height:7px;background:currentColor;transform:rotate(45deg);flex:none}
+[data-book] .sa-book-sheet [data-sa-heading="3"]:after{content:"";border-top:1px solid var(--book-line);flex:1}
+.sa-root [data-book] .sa-study-header[data-focus-three-col="true"],.sa-root [data-book] .sa-focus-chat[data-sa-focus-chat]{top:var(--book-top)!important;background:var(--book-bg)!important;border:0!important;height:auto!important}
+[data-book] .sa-focus-boundary{top:var(--book-top)!important}
+[data-book] .sa-study-header{padding:16px;gap:12px}
+[data-book] .sa-study-header>strong{font:700 20px/1.45 var(--book-serif)}
+[data-book] .sa-study-header>small{color:var(--book-muted)}
+[data-book] .sa-book-toc{flex:none;overflow:auto;max-height:36vh}
+[data-book] .sa-book-toc>button{display:block;width:100%;white-space:normal;text-align:left;min-height:48px;padding:10px;line-height:1.65;margin-bottom:6px}
+[data-book] .sa-book-toc>button[aria-current]{border-left:3px solid var(--book-color);font-weight:600}
+.sa-root [data-book] :is(.sa-study-switch,.sa-study-footer,.sa-focus-stub,[data-sa-hide="left"],.sa-focus-chat-hide){display:none!important}
+[data-book] .sa-focus-chat-head{flex-wrap:wrap;background:var(--book-bg)}
+[data-book] .sa-focus-chat-title{flex:1 0 100%;font:700 20px/1.55 var(--book-serif)}
+[data-book] .sa-focus-chat-title:before{content:"✦";color:var(--book-color);margin-right:8px}
+[data-book] .sa-focus-chat :is(.sa-focus-chat-inner,.sa-focus-chat-log,.sa-focus-chat-compose){background:var(--book-bg);color:var(--book-ink)}
+[data-book] .sa-focus-chat textarea{background:var(--book-page);color:var(--book-ink)}
+/* 护眼时保留所选主题的色相，按明暗混入暖纸色。左右两栏也使用同一套墨色。 */
+.sa-knowledge-page[data-book]:has(.sa-reader-pane[data-eye-care="true"]){
+ --sa-eye-bg:color-mix(in srgb,var(--book-page) 72%,#f1ece3);
+ --sa-eye-fg:color-mix(in srgb,var(--book-ink) 78%,#2b2824);
+}
+body[data-ds-dark-theme] .sa-knowledge-page[data-book]:not([data-night="false"]):has([data-eye-care="true"]),
+.sa-knowledge-page[data-book][data-night="true"]:has([data-eye-care="true"]){
+ --sa-eye-bg:color-mix(in srgb,var(--book-page) 72%,#262320);
+ --sa-eye-fg:color-mix(in srgb,var(--book-ink) 78%,#cfc8ba);
+}
+.sa-root [data-book] .sa-reader-pane[data-study-mode="true"][data-eye-care="true"]{--sa-eye-bg:inherit;--sa-eye-fg:inherit}
+[data-book] [data-eye-care="true"] .sa-book-page{--book-page:var(--sa-eye-bg);--book-ink:var(--sa-eye-fg)}
+[data-book]:has([data-eye-care="true"]) .sa-focus-chat-log{background-color:var(--sa-eye-bg);color:var(--sa-eye-fg)}
+[data-book] .sa-point-extras{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end;font-size:13px}
+[data-book] .sa-point-extras .sa-book-kicker{margin-right:auto}
+[data-book] .sa-point-extras summary{cursor:pointer;color:var(--book-color);padding:4px 10px;border-radius:var(--dsw-radius-sm,6px);background:var(--book-tint);width:fit-content;margin-left:auto}
+[data-book] .sa-point-extras details[open]{width:100%}
+[data-book] .sa-point-extras .sa-kp-related-head{display:none}
+[data-book] .sa-point-extras .sa-kp-related{margin-top:8px!important;padding:8px 12px!important}
+[data-book] .sa-point-extras .sa-kp-related .sa-reading-pre{white-space:pre-wrap;overflow-wrap:anywhere}
+[data-book] .sa-point-controls{padding:12px;margin-block:8px;border:1px solid var(--book-line);background:var(--book-panel);border-radius:var(--dsw-radius-md,8px)}
+[data-book] .sa-point-paper .sa-annotation-layer .sa-reading>.sa-dock:first-child{display:none}
+[data-book] .sa-point-paper [data-point-heading]{font-family:var(--book-serif);letter-spacing:.02em;line-height:1.5!important}
+[data-book] .sa-point-paper [data-point-heading="1"]{font-size:1.45em!important;padding:0 0 16px!important;margin:12px 0 22px!important;border-top:0!important;border-bottom:1px solid var(--book-line);text-wrap:balance}
+[data-book] .sa-point-paper [data-point-heading="2"]{display:flex;align-items:center;gap:10px;color:var(--book-color)!important;font-size:1.1em!important;border:0!important;padding:0!important;margin:24px 0 12px!important}
+[data-book] .sa-point-paper [data-point-heading="2"]:before{content:"";width:7px;height:7px;background:currentColor;transform:rotate(45deg);flex:none}
+[data-book] .sa-point-paper [data-point-heading="2"]:after{content:"";border-top:1px solid var(--book-line);flex:1}
+[data-book="space"] :is(.sa-book-toc small,.sa-book-kicker,.sa-book-bottom span){font-family:Consolas,monospace;letter-spacing:.08em}
+[data-book="space"] .sa-book-sheet :is([data-point-heading="2"],[data-sa-heading="3"]):before{width:5px;height:1em;transform:skew(-12deg)}
+.sa-root [data-book="space"] .sa-study-header[data-focus-three-col="true"],[data-book="space"] .sa-focus-chat-log{
+ --grid-line:color-mix(in srgb,var(--book-line) 25%,transparent);
+ background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),linear-gradient(90deg,var(--grid-line) 1px,transparent 1px)!important;background-size:28px 28px!important}
+[data-book="dawn"] .sa-book-sheet :is([data-point-heading="2"],[data-sa-heading="3"]):before{width:12px;height:10px;transform:rotate(-14deg);border-radius:var(--dsw-radius-lg,12px) 0}
+[data-book="dawn"] .sa-book-toc button[aria-current],[data-book="dawn"] .sa-book-bottom button.sa-book-next,[data-book="dawn"] .sa-point-extras summary{border-radius:max(var(--dsw-radius-lg,12px),18px);border-left:0}
+[data-book="dawn"] .sa-book-sheet{background:radial-gradient(ellipse 75% 260px at 90% 0%,var(--book-tint),transparent)}
+@media(max-width:1150px){[data-book] .sa-book-trail,[data-book] .sa-book-mode{display:none}}
+@media(max-width:900px){
+.sa-root [data-book] .sa-reader-pane[data-study-mode="true"][data-focus-three-col="true"]{padding-inline:0!important}
+.sa-root [data-book] .sa-study-header,.sa-root [data-book] .sa-focus-chat{max-width:80vw;box-shadow:0 0 0 1px var(--book-line)}
+[data-book] .sa-book-strip .sa-art-switch{display:none}
+}
+@media(max-width:540px){
+[data-book] .sa-book-strip[data-windowed="true"]{top:36px;height:52px;padding-right:8px}
+[data-book]:has(.sa-book-strip[data-windowed="true"]){--book-top:88px}
+[data-book] .sa-book-bottom{padding:8px;gap:4px;font-size:12px}
+[data-book] .sa-book-bottom button,[data-book] .sa-book-bottom button.sa-book-next{padding-inline:6px;font-size:13px}
+[data-book] .sa-book-bottom button.sa-book-next:after{display:none}
+}
+}
+@media print{.sa-book-strip,.sa-book-tools,.sa-book-bottom,.sa-book-editions{display:none!important}}
+
+@media (prefers-reduced-motion: reduce){
+  .sa-root *, .sa-root *::before, .sa-root *::after{
+    animation-duration:.01ms!important; animation-iteration-count:1!important;
+    transition-duration:.01ms!important; scroll-behavior:auto!important;
+  }
 }
 `;
 
@@ -4579,11 +5095,16 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
     function injectStyleOnce() {
       const doc = typeof document === 'undefined' ? undefined : document;
       if (doc === undefined || doc.head === null || doc.head === undefined) return;
-      if (styleAttached(styleEl)) return;
+      // DSH 热更新会保留同键的旧样式节点。接管时同步正文，并修复宿主恢复的陈旧副本。
+      if (styleAttached(styleEl)) {
+        if (styleEl.textContent !== CSS) styleEl.textContent = CSS;
+        return;
+      }
       const existing = typeof doc.querySelector === 'function'
         ? doc.querySelector('style[data-plugin-css="' + STYLE_TAG_ID + '"]')
         : null;
       if (existing !== null && existing !== undefined) {
+        if (existing.textContent !== CSS) existing.textContent = CSS;
         styleEl = existing;
         return;
       }
@@ -5530,7 +6051,68 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
     // 页签：今日
     // ---------------------------------------------------------------------
 
-    function TodayTab({ docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson }) {
+    /**
+     * 通用折叠区（2026-12-17 P1 信息层级）：今日 / 日程 / 截止三页共用。
+     *
+     * - 默认收起（`defaultOpen=false`）；开合只是组件内 UI state，不写 localStorage、不写任何 JSON；
+     * - 入口是真正的 `<button>`，带 `aria-expanded`，回车 / 空格可开合；
+     * - 收起行写清「区块名 + 数量/状态」，数量由调用方用现成变量传进 `meta`，这里不重算；
+     * - `action` 用来把该区块原有的动作按钮留在折叠行旁边（如待复习的「去复习」），不被折叠藏起来。
+     */
+    function SectionFold({ title, meta, action = null, defaultOpen = false, children }) {
+      const [open, setOpen] = useState(defaultOpen === true);
+      const head = meta === null || meta === undefined || meta === ''
+        ? String(title)
+        : `${title} · ${meta}`;
+      return h('div', { className: 'sa-fold', 'data-sa-fold': String(title) },
+        h('div', { className: 'sa-fold-row' },
+          h('button', {
+            type: 'button',
+            className: 'sa-fold-head',
+            'aria-expanded': open ? 'true' : 'false',
+            onClick: () => setOpen((value) => !value),
+          },
+            h('span', { className: 'sa-fold-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
+            h('span', { className: 'sa-fold-title' }, head)),
+          action),
+        open ? h('div', { className: 'sa-fold-body' }, children) : null);
+    }
+
+    function TodayOverview({ docs, now, sorted, entries, navigate }) {
+      const nodes = objectList(docs.knowledgeNetwork?.nodes);
+      const recent = nodes.find(n => n.id === kpLastPositionMemory?.selected)
+        ?? pickResumeNode(docs.learningBehavior?.nodes, nodes)?.node;
+      const course = objectList(docs.courses?.courses).find(c => c.id === recent?.courseId);
+      const today = entries.filter(e => formatDay(parseDay(e.date)) === formatDay(now));
+      const due = sorted.filter(t => t.due && !isClosedTask(t));
+      const group = (title, rows, empty) => h('section', { className: 'sa-overview-box' },
+        h('h3', null, title), rows.length ? rows : h('span', { className: 'sa-muted' }, empty));
+      const line = (item, time) => h('div', { key: item.id, className: 'sa-overview-row' },
+        h('time', null, time), h('span', null, item.title));
+      return h('div', { className: 'sa-today-overview' },
+        h('section', { className: 'sa-resume-cover' },
+          h('div', { className: 'sa-resume-copy' },
+            h('strong', null, recent ? '最近浏览' : '开始学习'),
+            h('h2', null, recent?.name || '选择一个知识点'),
+            h('div', { className: 'sa-muted' }, recent
+              ? [course?.name, recent.chapter, recent.section].filter(Boolean).join('　/　')
+              : '从课程目录进入讲义与练习'),
+            h('button', { type:'button', className:'sa-btn primary', onClick: () => navigate?.('knowledge') },
+              recent ? '继续学习　›' : '打开知识点　›')),
+          h('div', { className:'sa-resume-art', 'aria-hidden':true },
+            h('svg', { viewBox:'0 0 400 260', fill:'none', stroke:'currentColor' },
+              h('g', { transform:'translate(205 130) rotate(-28)' },
+                ...[45,65,85,105,126].map((r,i) => h('circle',{ key:r,r,opacity:.44,strokeDasharray:i%2?'2 6':'none' })),
+                ...[0,20,40,60,80].map(a => h('ellipse',{ key:a,rx:160,ry:46,opacity:.65,transform:'rotate('+a+')' })),
+                h('circle',{r:8,fill:'currentColor'}),h('circle',{cy:-105,r:6,fill:'currentColor'}),
+                h('circle',{cx:126,r:4,fill:'currentColor'}),h('path',{d:'M-180 0H180M0 -140V140',strokeDasharray:'4 8'}))))),
+        h('div', { className:'sa-overview-pair' },
+          group('今日安排', today.slice(0,3).map(e => line(e,e.time || '全天')), '今天暂无日程'),
+          group(h('button',{type:'button',onClick:()=>navigate?.('deadlines')},'临近截止　›'),
+            due.slice(0,3).map(t => line(t,String(t.due).slice(5,16).replace('T',' '))), '暂无待办截止事项')));
+    }
+
+    function TodayTab({ docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson, navigate }) {
       const term = docs.term?.terms?.find((t) => t.id === docs.term?.currentId) ?? docs.term?.terms?.[0] ?? null;
       const week = currentTeachingWeek(term, now);
       const tasks = useMemo(() => (objectList(docs.tasks?.tasks)), [docs.tasks]);
@@ -5620,6 +6202,10 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         ? Math.ceil(todayPlan.summary.total / todayPlan.summary.daysLeft)
         : 0;
       const planRows = todayPlan.items;
+      // 2026-12-17 用户定：复习队列默认只铺 3 条，其余收进「还有 N 条」——
+      // 一屏全是队列会把下面的东西全推下去，先给「今天先干这几件」，要看全再点开。
+      const [planExpanded, setPlanExpanded] = useState(false);
+      const planShown = planExpanded ? planRows : planRows.slice(0, 3);
 
       // 日期输入框的展示值：空串表示「没动过」，跟今天走（跨天刷新后自动落到新的一天）
       const draftDate = draft.date === '' ? formatDay(now) : draft.date;
@@ -5801,6 +6387,19 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         now,
       }), [twoDayTasks, twoDayEntries, overrides, now, courseIndex]);
 
+      // 2026-12-17 用户定：四个分类不再一律铺成四个大格子——空的分类只留一个数量按钮，
+      // 默认只展开「有内容」的分类（今天只有学习有 4 条，另三格 0 条白占一整行）。
+      const [openCats, setOpenCats] = useState(() => new Set());
+      useEffect(() => {
+        setOpenCats((prev) => {
+          const next = new Set();
+          for (const block of board.blocks) {
+            if (block.rows.length > 0 || prev.has(block.category)) next.add(block.category);
+          }
+          return next;
+        });
+      }, [board]);
+
       /**
        * AI 草稿预览条：只有「AI 刚填过、标题非空」时才出现。
        *
@@ -5923,6 +6522,13 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       // 2026-11-25 用户定：今日日程只报「日程 + 两天内 DDL」（课程移出本页、归课表页签）。
       const todaySummary = `${twoDayEntries.length} 条日程 · ${twoDayTasks.length} 个两天内 DDL`
         + (twoDayOverdueCount > 0 ? `（含 ${twoDayOverdueCount} 个逾期）` : '');
+      // P1（2026-12-17）：要闻收起行的「数量 + 状态」，沿用原标题行那串现成文字，逐字一致不重算；空数据补「无」。
+      const newsMeta = news === null
+        ? (newsError === null ? '读取中…' : '读取失败')
+        : `最近 ${news.days} 天 ${news.shown} 条`
+          + (news.todayCount > 0 ? ` · 今天 ${news.todayCount}` : '')
+          + (news.fetchedClock === null ? '' : ` · 抓取于 ${news.fetchedClock}`)
+          + (news.items.length === 0 ? ' · 无' : '');
 
       return h(
         'div',
@@ -5935,6 +6541,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           : h('div', { className: 'sa-muted', style: { marginBottom: 10 } },
               `${term.name}　${formatDay(now)}　${TEXT.weekdays[isoWeekday(now)] ?? ''}` + (week.inTerm ? '' : term.startDate && parseDay(now) < parseDay(term.startDate) ? '（尚未开学）' : '（已放假）')),
 
+        h(TodayOverview, { docs, now, sorted, entries: twoDayEntries, navigate }),
         h('div', { className: 'sa-card', 'data-sa-plan': 'daily' },
           h('div', { className: 'sa-dock' },
             h('h3', { className: 'sa-grow' }, '今天该学什么'),
@@ -5958,7 +6565,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             // 卡面 §三3 的空态原文：一条都没有时别留白，也别假装有安排。
             ? h('div', { className: 'sa-muted' }, '今天的点都过了，休息一下；或者去「知识点」自己挑一个。')
             : h('div', { className: 'sa-cat' },
-                planRows.map((item) => h('div', { className: 'sa-cat-item', key: item.nodeId },
+                planShown.map((item) => h('div', { className: 'sa-cat-item', key: item.nodeId },
                   h('div', { className: 'sa-cat-row' },
                     h('span', { className: `sa-pill ${PLAN_KIND_TONE[item.kind] ?? 'cat-study'}` }, PLAN_KIND_LABEL[item.kind] ?? '新学'),
                     h('span', { className: 'sa-cat-title', title: item.reason },
@@ -5967,7 +6574,15 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                       ? h('button', { className: 'sa-btn', onClick: () => onStartLesson(item.nodeId) }, '开始')
                       : null,
                   )),
-                )),
+                ),
+                planRows.length > 3
+                  ? h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-plan-more',
+                      'aria-expanded': planExpanded ? 'true' : 'false',
+                      onClick: () => setPlanExpanded((value) => !value),
+                    }, planExpanded ? '收起' : `还有 ${planRows.length - 3} 条 ▾`)
+                  : null),
           // 进度行（卡面 §三3）：一眼看清「已过多少 / 还剩多少 / 按现在速度能覆盖多少」。
           h('div', { className: 'sa-muted', style: { marginTop: 8 } },
             `已过 ${todayPlan.summary.passed} / ${todayPlan.summary.total}`
@@ -6002,8 +6617,25 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
               h('h4', { className: 'sa-grow' }, '今明两天（按分类）'),
               h('span', { className: 'sa-muted' },
                 `今明日程 ${twoDayEntries.length} · 两天内 DDL ${twoDayTasks.length}`)),
+            h('div', { className: 'sa-cat-chips' },
+              board.blocks.map((block) => {
+                const open = openCats.has(block.category);
+                return h('button', {
+                  type: 'button',
+                  key: block.category,
+                  className: `sa-btn${open ? ' primary' : ''}`,
+                  'aria-expanded': open ? 'true' : 'false',
+                  title: open ? `收起「${block.label}」` : `展开「${block.label}」`,
+                  onClick: () => setOpenCats((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(block.category)) next.delete(block.category);
+                    else next.add(block.category);
+                    return next;
+                  }),
+                }, `${block.label} ${block.rows.length}`);
+              })),
             h('div', { className: 'sa-cat-grid' },
-              board.blocks.map((block) => h('div', { className: 'sa-cat', key: block.category },
+              board.blocks.filter((block) => openCats.has(block.category)).map((block) => h('div', { className: 'sa-cat', key: block.category },
                 h('div', { className: 'sa-cat-head' },
                   h('span', { className: `sa-pill ${block.tone}` }, block.label),
                   h('span', { className: 'sa-muted' }, `${block.rows.length} 条`),
@@ -6153,10 +6785,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
 
         // 本月日程（2026-11-25 用户要求）：一张月历，格里只摆「除上课以外的安排」。
         // 点任意一天在下面看当天详情；日程可当场删（走 /mutate 的 delete），DDL 只读。
+        // P1（2026-12-17）：整块默认收起，收起行自证「本月日程 · 月 · N 条安排」；点开才渲染月历与当天详情。
         h('div', { className: 'sa-card' },
-          h('div', { className: 'sa-dock' },
-            h('h3', { className: 'sa-grow' }, '本月日程'),
-            h('span', { className: 'sa-muted' }, `${monthGrid.title} · ${monthGrid.itemCount} 条安排`)),
+          h(SectionFold, {
+            title: '本月日程',
+            meta: monthGrid.itemCount === 0 ? '本月没有安排' : `${monthGrid.title} · ${monthGrid.itemCount} 条安排`,
+          },
           h('div', { className: 'sa-cal' },
             h('div', { className: 'sa-cal-bar' },
               h('button', { className: 'sa-btn', title: '看上个月', onClick: () => shiftMonth(-1) }, '‹ 上月'),
@@ -6219,21 +6853,14 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                           : null,
                       )),
                 ),
-          ),
+          )),
         ),
 
         // 今日要闻（2026-11-19 B 卡）：数据由计划任务每天 7:00 抓进 要闻.json，这里只读展示。
         // 标题行给「最近 N 天 M 条 + 抓取时间」与来源徽标；条目标题可点开原文（新标签、noopener）。
+        // P1（2026-12-17）：整块默认收起，收起行写「今日要闻 · 条数 · 抓取时间」；点开才渲染来源徽标与条目。
         h('div', { className: 'sa-card' },
-          h('div', { className: 'sa-dock' },
-            h('h3', { className: 'sa-grow' }, '今日要闻'),
-            h('span', { className: 'sa-muted' },
-              news === null
-                ? (newsError === null ? '读取中…' : '读取失败')
-                : `最近 ${news.days} 天 ${news.shown} 条`
-                  + (news.todayCount > 0 ? ` · 今天 ${news.todayCount}` : '')
-                  + (news.fetchedClock === null ? '' : ` · 抓取于 ${news.fetchedClock}`)),
-          ),
+          h(SectionFold, { title: '今日要闻', meta: newsMeta },
           newsError === null
             ? null
             : h('div', { className: 'sa-note sa-note-error' }, newsError),
@@ -6270,16 +6897,18 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                 )),
           news !== null && news.items.length > 20
             ? h('div', { className: 'sa-muted', style: { fontSize: 14, marginTop: 6 } }, `先给最近 20 条，共 ${news.items.length} 条。`)
-            : null,
+            : null),
         ),
 
+        // P1（2026-12-17）：待复习整块默认收起；「去复习」按钮留在折叠行旁边，不藏主操作；条目列表点开才渲染。
         h('div', { className: 'sa-card' },
-          h('div', { className: 'sa-dock' },
-            h('h3', { className: 'sa-grow' }, '待复习知识点'),
-            h('span', { className: 'sa-muted' }, `${knowledgeDue.length} 个`),
-            knowledgeDue.length > 0 && typeof onOpenKnowledgeReview === 'function'
+          h(SectionFold, {
+            title: '待复习知识点',
+            meta: knowledgeDue.length === 0 ? '0 个 · 无' : `${knowledgeDue.length} 个`,
+            action: knowledgeDue.length > 0 && typeof onOpenKnowledgeReview === 'function'
               ? h('button', { className: 'sa-btn', onClick: onOpenKnowledgeReview }, '去复习')
-              : null),
+              : null,
+          },
           knowledgeDue.length === 0
             ? h('div', { className: 'sa-muted' },
                 '没有到期的知识点：掌握度到「精通」的不再提醒，其余距上次复习满 7 天才进队列（从没复习过的按建点时间算）。'
@@ -6302,7 +6931,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           // 复习的「回声」（2026-10-22 深夜）：复习完队列变短甚至清空，只剩「没有到期」会让人以为白干
           reviewedThisWeek > 0
             ? h('div', { className: 'sa-muted', style: { fontSize: 14, marginTop: 4 } }, `近 7 天复习过 ${reviewedThisWeek} 个`)
-            : null,
+            : null),
         ),
 
         h('div', { className: 'sa-card' },
@@ -6460,7 +7089,10 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             ]),
           ),
         ),
+        // P1（2026-12-17）：新增课程表单 + 课程列表 + 别名/删除整块收进「课程管理」，默认收起；
+        // 收起行自证「课程管理 · N 门」，门数用现成的 courses.length。
         h('div', { className: 'sa-card' },
+          h(SectionFold, { title: '课程管理', meta: `${courses.length} 门` },
           h('h3', null, '添加课程'),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'sa-input', placeholder: '课程名', value: draft.name, onChange: (e) => setDraft({ ...draft, name: e.target.value }) }),
@@ -6481,9 +7113,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             if (parsed.ok) return h('div', { className: 'sa-muted', style: { marginTop: 6 } }, `共 ${parsed.weeks.length} 周上课`);
             return null;
           })(),
-        ),
-        h('div', { className: 'sa-card' },
-          h('h3', null, `课程列表（${courses.length}）`),
+          h('div', { className: 'sa-sub' },
+          h('h4', null, `课程列表（${courses.length}）`),
           courses.length === 0
             ? h('div', { className: 'sa-muted' }, TEXT.empty)
             : courses.map((course) => {
@@ -6517,6 +7148,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                   h('button', { className: 'sa-btn', disabled: busy, onClick: () => removeCourse(course) }, '删除'),
                 );
               }),
+          ),
+          ),
         ),
       );
     }
@@ -7423,7 +8056,11 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           h('span', { className: 'sa-spacer' }),
           h('span', { className: 'sa-muted' }, `共 ${shown.length} 条`),
         ),
+        // P1（2026-12-17）：单条快录 / 批量粘贴 / 新增任务收进「录入」折叠区，默认收起；
+        // 同步状态（LearnCard）与提交件归档（「重新扫描并归档」）都在折叠区之外保持可见；
+        // 收起行 meta 显示当前模式（单条快录 / 批量粘贴）。
         h('div', { className: 'sa-card' },
+          h(SectionFold, { title: '录入', meta: importer === 'single' ? '单条快录' : '批量粘贴' },
           h('h3', null, '一键导入 DDL'),
           h('div', { className: 'sa-row', style: { borderBottom: 0, padding: '0 0 8px' } },
             h('button', {
@@ -7479,9 +8116,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             )),
             parsed.errors.map((err) => h('div', { className: 'sa-error', key: `e${err.line}` }, `第 ${err.line} 行：${err.reason}`)),
           ),
-        ),
-        h('div', { className: 'sa-card' },
-          h('h3', null, '新增任务（表单）'),
+          h('div', { className: 'sa-sub' },
+          h('h4', null, '新增任务（表单）'),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'sa-input', placeholder: '任务标题', style: { minWidth: 180 }, value: draft.title, onChange: (e) => setDraft({ ...draft, title: e.target.value }) }),
             h('select', { className: 'sa-input', value: draft.kind, onChange: (e) => setDraft({ ...draft, kind: e.target.value }) },
@@ -7490,6 +8126,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             h(CourseSelect, { courses, value: draft.courseId, onChange: (value) => setDraft({ ...draft, courseId: value }) }),
             h('input', { className: 'sa-input', placeholder: '预估工时', style: { width: 84 }, value: draft.estimateHours, onChange: (e) => setDraft({ ...draft, estimateHours: e.target.value }) }),
             h('button', { className: 'sa-btn primary', disabled: busy || draft.title.trim() === '', onClick: addTask }, '添加'),
+          ),
+          ),
           ),
         ),
         h('div', { className: 'sa-card' },
@@ -8408,6 +9046,128 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const legacyNodes = rows.filter((node) => !outlineCourseIds.has(String(node?.courseId ?? '')));
       const legacy = legacyNodes.length === 0 ? [] : buildKnowledgeTree(legacyNodes, labels);
       return [...forest, ...legacy].map(finish);
+    }
+
+    // 阅读序列独立于搜索、掌握度及入库时间。目录、翻页、计数均以同一组节点 id 定位。
+    function buildReadingDirectory(courseId, nodes, outline, mapping, analysis) {
+      const code = value => String(value ?? '').trim().replace(/^§\s*/, '');
+      const compare = new Intl.Collator('zh-CN', { numeric: true }).compare;
+      const course = objectList(outline?.courses).find(c => c.courseId === courseId);
+      const chapters = objectList(course?.chapters);
+      const sectionMap = new Map();
+      const chapterNames = new Map();
+      for (const [ci, chapter] of chapters.entries()) {
+        const no = String(chapter.no);
+        const title = ('第' + no + '章 ' + (chapter.title ?? '')).trim();
+        chapterNames.set(no, title);
+        for (const [si, section] of objectList(chapter.sections).entries()) {
+          const subs = new Map(objectList(section.subs).map((sub, i) => [code(sub.no), { i, title: sub.title }]));
+          sectionMap.set(no + '/' + code(section.no), { ci, si, title: section.title, subs });
+        }
+      }
+
+      const rows = [];
+      for (const node of objectList(nodes)) {
+        if (node.courseId !== courseId) continue;
+        const sec = code(node.section), sub = code(node.subsection);
+        const chapterNo = String(node.chapter ?? '').match(/第\s*(\d+)\s*章/)?.[1] || sec.match(/^(\d+)\./)?.[1];
+        const chapter = chapterNames.get(chapterNo) || node.chapter || (chapterNo ? '第' + chapterNo + '章' : '未归章');
+        const section = sectionMap.get(chapterNo + '/' + sec);
+        const extra = !sec || (sectionMap.size > 0 && !section);
+        const subInfo = section?.subs.get(sub);
+        const inSub = !extra && sub && (subInfo || !section?.subs.size);
+        const sectionTitle = extra ? chapter : [sec, section?.title].filter(Boolean).join(' ');
+        const group = inSub ? [sub, subInfo?.title].filter(Boolean).join(' ')
+          : extra ? '未归节' : section?.subs.size ? '本节知识点' : sectionTitle;
+        const meta = mapping?.points?.[node.id];
+        const level = analysis?.[node.id]?.level;
+        // 基础和原理先沿教学讲次、幻灯片顺序展开，再读提高、方法与计算。同级同页保留原相对顺序。
+        const stage = level === '节' || (node.name && node.name === (inSub ? subInfo?.title : section?.title)) ? 0
+          : level === 'extend' || meta?.pointKind === '结论' ? 4
+          : ['方法', '计算'].includes(meta?.pointKind) ? 3
+          : level === '提高' ? 2 : 1;
+        const slides = objectList(meta?.pptSources).map(source => {
+          const lecture = String(source.file ?? '').match(/(?:^|[\\/])L(\d+)/i);
+          return lecture && Number(source.slide) > 0 ? [Number(lecture[1]), Number(source.slide)] : null;
+        }).filter(Boolean).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+        const [lecture, slide] = slides[0] || [Infinity, Infinity];
+        const pages = Array.isArray(meta?.textbookPages) ? meta.textbookPages.filter(Number.isFinite) : [];
+        rows.push({ node, extra, chapter: extra ? '未归节' : chapter, section: sectionTitle, group,
+          ci: section?.ci ?? 0, si: section?.si ?? 0, sub: inSub ? sub : '', subIndex: subInfo?.i ?? -1,
+          stage, lecture, slide, page: Math.min(...pages), kind: meta?.pointKind === '原理' ? 1 : 0 });
+      }
+      rows.sort((a,b) => Number(a.extra)-Number(b.extra)
+        || a.ci-b.ci || compare(a.chapter,b.chapter) || a.si-b.si || compare(a.section,b.section)
+        || a.subIndex-b.subIndex || compare(a.sub,b.sub)
+        || a.stage-b.stage || a.lecture-b.lecture || a.slide-b.slide || a.kind-b.kind || a.page-b.page || 0);
+
+      const main = [], extras = [], contents = [], byId = new Map();
+      for (const row of rows) {
+        const list = row.extra ? extras : main;
+        let chapter = contents.at(-1);
+        if (chapter?.label !== row.chapter) {
+          chapter = { label: row.chapter, first: row.node, sections: [] };
+          contents.push(chapter);
+        }
+        let section = chapter.sections.at(-1);
+        if (section?.label !== row.section) {
+          section = { label: row.section, first: row.node, groups: [] };
+          chapter.sections.push(section);
+        }
+        let group = section.groups.at(-1);
+        if (group?.label !== row.group) {
+          group = { label: row.group, start: list.length, nodes: [] };
+          section.groups.push(group);
+        }
+        byId.set(row.node.id, { chapter, section, group, list, index: list.length, extra: row.extra,
+          serial: byId.size + 1, total: rows.length });
+        group.nodes.push(row.node);
+        list.push(row.node);
+      }
+      return { contents, byId, main, extras };
+    }
+
+    const pointNumber = position => position ? String(position.serial).padStart(3, '0') : '';
+    const pointProgress = position => position ? pointNumber(position) + ' / ' + position.total : '';
+
+    // 分栏目录保留知识树的展开键，按完整阅读序列排叶子。搜索只改变可见集合。
+    function compactReadingBranches(tree, directory) {
+      const rank = node => directory.byId.get(node.id)?.serial ?? Infinity;
+      const extra = [];
+      const build = entry => {
+        if (entry.kind === 'node') {
+          if (directory.main.length && directory.byId.get(entry.node.id)?.extra) {
+            extra.push(entry);
+            return null;
+          }
+          return { ...entry, rank:rank(entry.node), count:1 };
+        }
+        const children = entry.children.map(build).filter(Boolean);
+        if (!children.length && entry.count && !entry.ctx?.section && entry.kind !== 'chapter') return null;
+        // 教材已给出顺序的章节保持原位（包括尚无知识点的章）。无大纲时按阅读序号排。
+        if (children.every(child => child.kind === 'node') || !entry.ctx && entry.kind !== 'course') {
+          children.sort((a,b) => a.rank - b.rank);
+        }
+        return { ...entry, children, rank:Math.min(...children.map(child=>child.rank)),
+          count:children.reduce((sum,child)=>sum+child.count,0) };
+      };
+      const branches = tree.flatMap(course=>course.children.map(build).filter(Boolean));
+      if (branches.every(item=>!item.ctx)) branches.sort((a,b)=>a.rank-b.rank);
+      if (extra.length) branches.push({ key:'extras:' + extra[0].node.courseId, kind:'extras',
+        label:'未归节', count:extra.length, children:extra.sort((a,b)=>rank(a.node)-rank(b.node)) });
+      return branches;
+    }
+
+    function compactBranchPath(branches, key) {
+      const path = [];
+      const visit = entries => entries.some(entry => {
+        if (entry.kind === 'node') return entry.key === key;
+        path.push(entry);
+        if (entry.key === key || visit(entry.children)) return true;
+        path.pop();
+        return false;
+      });
+      return key && visit(branches) ? path : [];
     }
 
     /**
@@ -11640,7 +12400,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       return h(tag, { key, style: { margin: '6px 0 0', paddingLeft: 20, fontSize: '1em', lineHeight: 1.65 } },
         items.map((item, index) => h('li', { key: `${key}-li${index}` }, ...inline(item.text, `${key}-li${index}`))));
     };
-    const analysisBlockNodes = (text, keyPrefix, figures = []) => {
+    const analysisBlockNodes = (text, keyPrefix, figures = [], pointLecture = false) => {
       const nodes = [];
       let afterHeading = false;
       // 配图（2026-12-11 配图内联卡）：第三个参数可选，每项可带 `anchor`（本段正文里的精确子串）。
@@ -11675,7 +12435,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             // 注意：整行公式的节点**在这里就要拿住**。以前只判了 `!== null` 就又塞回纯文本，
             // 后面再走一遍段落渲染，于是 `E = \frac{Q}{…}` 被拆成「E」「=」「大分式」三块 ——
             // 屏幕上就是分式悬在行外、上下撑出大片空白。
-            const formula = plainMathLineNodes(line, `??-${out.length}`);
+            const formula = pointLecture && /^\s*#{1,6}\s/u.test(line) ? null : plainMathLineNodes(line, `??-${out.length}`);
             if (formula !== null) { flush(); out.push({ formula, source: line.trim() }); return; }
             buffer.push(line);
           });
@@ -11701,7 +12461,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           if (lines.length === 0) return;
           // ① 表格：整段都是竖线行（至少两行，含一行分隔），否则会误伤正文里的 `a|b`
           if (lines.length >= 2 && lines.every(isTableRow) && lines.some(isTableRule)) {
-            const rows = normalizeTableRows(lines.filter((line) => !isTableRule(line)).map(tableCells));
+            const rows = normalizeTableRows(lines.filter((line) => !isTableRule(line)).map(pointLecture ? pointLectureCells : tableCells));
             const head = rows.shift() ?? [];
             const headRow = h('tr', { key: `${key}-head-row` },
               ...head.map((cell, index) => h('th', { key: `${key}-th${index}`, style: { ...ANALYSIS_CELL_STYLE, fontWeight: 600 } }, ...analysisInline(cell, `${key}-th${index}`))));
@@ -11724,7 +12484,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           const headingNodeOf = (line, key) => {
             const match = /^(#{1,6})\s+(.*)$/u.exec(line);
             if (match === null) return null;
-            return h('div', { key, style: HEADING_STYLE(match[1].length) }, ...mixedTextNodes(match[2], `${key}-h`));
+            return h('div', { key, 'data-point-heading': match[1].length, style: HEADING_STYLE(match[1].length) }, ...mixedTextNodes(match[2], `${key}-h`));
           };
           if (headingNodeOf(lines[0], `${key}-h0`) !== null && lines.length > 1) {
             let group = [];
@@ -11747,7 +12507,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           const heading = /^(#{1,6})\s+(.*)$/u.exec(lines[0]);
           if (heading !== null && lines.length === 1) {
             const level = heading[1].length;
-            chunk.push(h('div', { key, style: HEADING_STYLE(level) }, ...analysisInline(heading[2], `${key}-h`)));
+            chunk.push(h('div', { key, 'data-point-heading': level, style: HEADING_STYLE(level) }, ...analysisInline(heading[2], `${key}-h`)));
             afterHeading = true;
             return;
           }
@@ -11834,22 +12594,24 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const lines = source.split('\n');
       // 找所有 `## ` 二级标题的起始行号（不含 `#` 一级页眉 / `###` 三级小节）。
       const marks = [];
+      let offset = 0;
       for (let i = 0; i < lines.length; i += 1) {
-        if (/^##(?!#)\s+\S/u.test(lines[i].trim())) marks.push(i);
+        if (/^##(?!#)\s+\S/u.test(lines[i].trim())) marks.push({line:i,offset});
+        offset += lines[i].length + 1;
       }
       if (marks.length === 0) {
-        return [{ title: '本章全文', body: source }];
+        return [{ title: '本章全文', body: source, start:0 }];
       }
       const sections = [];
       // 首个 ## 之前的章总览（有非空内容才单列一节）。
-      const headEnd = marks[0];
+      const headEnd = marks[0].line;
       const headBody = lines.slice(0, headEnd).join('\n').trim();
-      if (headBody !== '') sections.push({ title: '本章导览', body: lines.slice(0, headEnd).join('\n') });
+      if (headBody !== '') sections.push({ title: '本章导览', body: lines.slice(0, headEnd).join('\n'), start:0 });
       for (let k = 0; k < marks.length; k += 1) {
-        const start = marks[k];
-        const end = k + 1 < marks.length ? marks[k + 1] : lines.length;
+        const start = marks[k].line;
+        const end = k + 1 < marks.length ? marks[k + 1].line : lines.length;
         const titleLine = lines[start].trim().replace(/^##\s+/u, '').trim();
-        sections.push({ title: titleLine || `第 ${k + 1} 节`, body: lines.slice(start, end).join('\n') });
+        sections.push({ title: titleLine || `第 ${k + 1} 节`, body: lines.slice(start, end).join('\n'), start:marks[k].offset });
       }
       return sections;
     };
@@ -11919,6 +12681,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           // 用户实测「整页只有一个加粗结构」）。
           nodes.push(h('div', {
             key: `${keyPrefix}-h${nodes.length}`,
+            'data-sa-heading': level,
             style: HEADING_STYLE(level),
           }, ...mixedTextNodes(heading[2], `${keyPrefix}-h${nodes.length}`)));
           continue;
@@ -12040,7 +12803,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         // ① 整段只有一行分级标题：复用详解正文的 HEADING_STYLE（不另立字号规则）
         const heading = lines.length === 1 ? /^(#{1,6})\s+(.*)$/u.exec(lines[0]) : null;
         if (heading !== null) {
-          nodes.push(h('div', { key, style: HEADING_STYLE(heading[1].length) }, ...mixedTextNodes(heading[2], `${key}-h`)));
+          nodes.push(h('div', { key, 'data-sa-heading': heading[1].length, style: HEADING_STYLE(heading[1].length) }, ...mixedTextNodes(heading[2], `${key}-h`)));
           return;
         }
         // ② 没有列表行 → 普通段落（pre-wrap 保留段内换行，与详解正文 :8617-8620 一致）
@@ -12091,14 +12854,41 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
      * 正文里（内联 `<mark>`），状态必须和浮动气泡共用同一份，所以不能像 B1 那样把批注层挂在正文卡
      * 下面当兄弟节点。不带 file（没有可写盘的对象）时还是纯正文。
      */
-    function MaterialReading({ text, page, file = '', onNotesChange = null }) {
-      const [mode, setMode] = useState('preview');
+    // 分段只加无文字的视觉间隔。保留所有字符和公式节点，避免改动批注的字符偏移。
+    function bookParagraphs(nodes) {
+      return nodes.map((node, index) => {
+        if (node?.type !== 'p') return node;
+        const children = Array.isArray(node.props.children) ? node.props.children : [node.props.children];
+        let length = 0;
+        const lines = [];
+        for (const child of children) {
+          if (typeof child !== 'string') { lines.push(child); continue; }
+          for (const part of child.split(/(?<=[。！？；])(?=[^」”’）》】])/u)) {
+            if (length >= 32 && typeof lines.at(-1) === 'string' && /[。！？；]$/u.test(lines.at(-1))) {
+              lines.push(h('span', { key: 'gap-' + lines.length, className: 'sa-book-break', 'aria-hidden': true }));
+              length = 0;
+            }
+            lines.push(part);
+            length += part.length;
+          }
+        }
+        return h('p', { ...node.props, key: node.key ?? index }, ...lines);
+      });
+    }
+
+    function MaterialReading({ text, page, file = '', onNotesChange = null, bookTools = null, section = null }) {
+      const [localMode, setMode] = useState('preview');
+      const mode = bookTools?.mode ?? localMode;
       const body = String(text ?? '');
       // 重排一份 22KB 讲义不便宜（自写排版器是同步解析），无关的重渲染不该重排一遍：
       // 只有正文或页号变了才重新解析（2026-10-29 晚，配合「换正文不白闪」）。
-      const nodes = useMemo(() => materialPreviewNodes(body, `mat-${page ?? 0}`), [body, page]);
+      const inBook = !!bookTools;
+      const nodes = useMemo(() => {
+        const rendered = materialPreviewNodes(body, `mat-${page ?? 0}`);
+        return inBook ? bookParagraphs(rendered) : rendered;
+      }, [body, page, inBook]);
       return h('div', null,
-        h('div', { className: 'sa-dock', style: { justifyContent: 'flex-end', marginBottom: 4 } },
+        bookTools ? null : h('div', { className: 'sa-dock', style: { justifyContent: 'flex-end', marginBottom: 4 } },
           h('button', {
             className: `sa-btn${mode === 'preview' ? ' primary' : ''}`,
             title: '把这一页的 markdown 排成正文与公式',
@@ -12113,7 +12903,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           ? (mode === 'raw'
             ? h('pre', { className: 'sa-reading-pre', style: MATERIAL_PRE_STYLE }, body)
             : h('div', { className: 'sa-reading', style: MATERIAL_READING_STYLE }, ...nodes))
-          : h(AnnotationLayer, { file, text: body, mode, nodes, onNotesChange }));
+          : h(AnnotationLayer, { key:JSON.stringify([file,page,section?.start]), file, text: body, mode, nodes, section, onNotesChange, onDockChange: bookTools?.onDockChange }));
     }
 
     /**
@@ -12127,10 +12917,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
      * 行为不变项：pending 文案「读取中…」、truncated「已截断」pill、error 四类文案、页按钮高亮、
      * ready 时的 `MaterialReading` 渲染——全部原样保留，只是把两处重复代码收到一处。
      */
-    function MaterialReadingCard({ detail = null, openPath = null, onPage, onClose, extraActions = null, belowHeader = null, closeTitle = '关上这份正文', onNotesChange = null } = {}) {
+    function MaterialReadingCard({ detail = null, openPath = null, onPage, onClose, extraActions = null, belowHeader = null, closeTitle = '关上这份正文', onNotesChange = null, bookTools = null } = {}) {
       if (openPath === null || openPath === undefined) return null;
       const data = detail?.data ?? null;
       const actions = Array.isArray(extraActions) ? extraActions.filter(Boolean) : [];
+      const reading = detail?.status === 'ready' ? h(MaterialReading, { text: data.text, page: data.page, file: data.file ?? openPath, onNotesChange, bookTools, section:data.annotationSection }) : null;
+      if (bookTools) return reading;
       return h('div', { className: 'sa-card' },
         h('div', { className: 'sa-dock' },
           h('span', { className: 'sa-grow', title: openPath }, data?.file ?? openPath),
@@ -12167,7 +12959,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                   onClick: () => onPage?.(no),
                 }, String(no))))
               : null,
-            h(MaterialReading, { text: data.text, page: data.page, file: data.file ?? openPath, onNotesChange }))
+              reading)
           : null);
     }
 
@@ -12814,7 +13606,58 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       footer);
     }
 
-    function KnowledgeTab({ docs = {}, refresh, focus = null, onFocusConsumed, initialView = null, onOpenMaterial }) {
+    const POINT_EDITION_NAMES = { A: '严谨讲义', B: '速查讲义', C: '问答讲义' };
+
+    // 仅接受明确登记到当前节点的材料。同版本重复时不猜，不按近似题名或目录位置兜底。
+    function pointEditions(materials, node) {
+      if (!node?.id) return [];
+      const entries = objectList(materials?.files).filter(row =>
+        row.courseId === node.courseId && row.pointLecture?.nodeId === node.id
+        && row.pointLecture.section === node.section && row.path && row.text?.outFile === row.path);
+      return Object.keys(POINT_EDITION_NAMES).flatMap(key => {
+        const matches = entries.filter(row => row.pointLecture.version === key);
+        return matches.length === 1 ? matches : [];
+      });
+    }
+
+    // 讲义表格内的绝对值、集合基数和代码里的 || 都属于单元格内容。
+    function pointLectureCells(line) {
+      const cells = [''];
+      const inner = line.trim().slice(1, -1);
+      const parts = inner.match(/`[^`]*`|\$[^$]*\$|\\\||[^`$|\\]+|./gu) ?? [];
+      for (const part of parts) {
+        if (part === '|') cells.push('');
+        else cells[cells.length - 1] += part.replace(/\\\|/gu, '|');
+      }
+      return cells.map(value => value.trim());
+    }
+
+    function pointLecturePreview(text, entry) {
+      if (!entry || typeof text !== 'string') return null;
+      const [header, ...lines] = text.split(/\r?\n/u);
+      const { nodeId, version } = entry.pointLecture;
+      if (header.match(/节点\s*([^\s｜|]+)/u)?.[1] !== nodeId ||
+          header.match(/风格\s*([ABC])/u)?.[1] !== version) return null;
+      // 批注仍以磁盘全文为准。只在排版时折去机器登记行，转换现有排版器识别的数学定界符。
+      const body = lines.join('\n').trim();
+      if (!body) return null;
+      const blocks = body.split(/^```[^\n]*\n([\s\S]*?)^```[ \t]*$/gmu);
+      const nodes = blocks.flatMap((block, i) => {
+        const key = 'point-lecture-' + i;
+        if (i % 2) return h('pre', { key, style: { overflowX:'auto', whiteSpace:'pre', lineHeight:1.6 } },
+          h('code', null, block));
+        const preview = block.trim()
+          .replace(/\\\[([\s\S]*?)\\\]/gu, (_, tex) => '\n\n$$' + tex.trim().replace(/\s+/gu, ' ') + '$$\n\n')
+          .replace(/\\\((.*?)\\\)/gu, (_, tex) => '$' + tex + '$')
+          // 少数稿件混用了行内定界符，或紧挨引号缺右定界符。只在明确的边界处补齐预览。
+          .replace(/\\\(([^$\n]+?)\$(?=[，。；、—\s]|$)/gmu, (_, tex) => '$' + tex + '$')
+          .replace(/\\\(([A-Za-z][A-Za-z0-9()]*\))(?=["”])/gu, (_, tex) => '$' + tex + '$');
+        return analysisBlockNodes(preview, key, [], true);
+      });
+      return bookParagraphs(nodes);
+    }
+
+    function KnowledgeTab({ docs = {}, refresh, focus = null, onFocusConsumed, initialView = null, onOpenMaterial, artStyle = 'dawn', onArtStyleChange, onReaderModeChange }) {
       // 2026-10-23 凌晨：文档被外部改坏时 nodes 里可能出现 null / 非对象（真实渲染探针抓到过），
       // 这里统一先剔掉——树、体检、图、列表都靠这份 netNodes，任何一处拿到 null 都会整页白屏。
       const netNodes = objectList(docs.knowledgeNetwork?.nodes);
@@ -12853,13 +13696,24 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const [browserCollapsed, setBrowserCollapsed] = useState(false);
       const readerRef = useRef(null);
       const [focusReading, setFocusReading] = useState(false);
+      const [systemFullscreen, setSystemFullscreen] = useState(() => typeof document !== 'undefined' && !!document.fullscreenElement);
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const syncFullscreen = () => setSystemFullscreen(!!document.fullscreenElement);
+        syncFullscreen();
+        document.addEventListener('fullscreenchange', syncFullscreen);
+        return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+      }, [focusReading]);
+      useEffect(() => {
+        if (typeof onReaderModeChange === 'function') onReaderModeChange(focusReading === true);
+      }, [focusReading, onReaderModeChange]);
       // v2-H（2026-11-23）：专注阅读正文列宽。初值从模块记忆恢复 —— 退出再进仍是上次拖的宽度；
       // null＝没拖过，沿用 CSS 的 90ch 居中（刷新页面回 null）。
       const [colWidth, setColWidth] = useState(() => readColumnWidthMemory);
       // 三栏（2026-11-23）：左栏（竖条）/ 右栏（聊天）的宽度与显隐。
       // 初值取模块记忆，拖拽即写回；默认左 200 / 右 360 / 两栏都开。
-      const [railWidth, setRailWidth] = useState(() => clampFocusSize(focusLayoutMemory.rail, FOCUS_RAIL_MIN, FOCUS_RAIL_MAX));
-      const [chatWidth, setChatWidth] = useState(() => clampFocusSize(focusLayoutMemory.chat, FOCUS_CHAT_MIN, FOCUS_CHAT_MAX));
+      const [panelRailWidth, setRailWidth] = useState(() => clampFocusSize(focusLayoutMemory.rail, FOCUS_RAIL_MIN, FOCUS_RAIL_MAX));
+      const [panelChatWidth, setChatWidth] = useState(() => clampFocusSize(focusLayoutMemory.chat, FOCUS_CHAT_MIN, FOCUS_CHAT_MAX));
       const [leftRailOpen, setLeftRailOpen] = useState(() => focusLayoutMemory.left !== false);
       const [rightChatOpen, setRightChatOpen] = useState(() => focusLayoutMemory.right !== false);
       // 三栏边界分隔条拖拽的监听清理函数（松手/卸载共用一份，防 mousemove 悬空）。
@@ -12895,16 +13749,33 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         const column = measureReadColumnWidth(dshContentFontSize());
         setReadScale(fitReadScale(measureReadAvailableWidth(readerRef.current, column), column));
       };
+      const requestSystemFullscreen = () => {
+        try {
+          if (typeof document === 'undefined' || document.fullscreenElement || typeof document.documentElement?.requestFullscreen !== 'function') return;
+          const pending = document.documentElement.requestFullscreen();
+          if (pending !== null && pending !== undefined && typeof pending.catch === 'function') pending.catch(() => {});
+        } catch (error) { /* 宿主拒绝全屏时保留窗口铺满布局 */ }
+      };
+      const exitSystemFullscreen = () => {
+        try {
+          if (typeof document === 'undefined' || !document.fullscreenElement || typeof document.exitFullscreen !== 'function') return;
+          const pending = document.exitFullscreen();
+          if (pending !== null && pending !== undefined && typeof pending.catch === 'function') pending.catch(() => {});
+        } catch (error) { /* 退出全屏失败时仍退出插件阅读模式 */ }
+      };
       const enterFocusReading = event => {
         const pane = readerRef.current;
         const page = pane?.closest?.('.sa-body');
         if (!pane || !page) return;
         focusReturnRef.current = {page,top:page.scrollTop,left:page.scrollLeft,trigger:event?.currentTarget,
           readerTop:Math.max(0,page.getBoundingClientRect().top-pane.getBoundingClientRect().top)};
+        setPointChoice(null);
+        if (typeof onReaderModeChange === 'function') onReaderModeChange(true);
         setFocusReading(true);
         studyModeMemory = true;
+        requestSystemFullscreen();
       };
-      const exitFocusReading = () => { studyModeMemory = false; setFocusReading(false); };
+      const exitFocusReading = () => { studyModeMemory = false; setFocusReading(false); exitSystemFullscreen(); };
       // v2-H（2026-11-23）：专注阅读右侧列宽拖拽。手感照 v2-G 浮层手柄（startResize :12225 / stopResize :12207）：
       // 按下记起点 + 当前列宽，document 上挂 mousemove/mouseup，松手与卸载都走 stopColResize 摘监听（不泄漏）。
       const colResizeStopRef = useRef(null);
@@ -12978,10 +13849,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
        * 手感照 v2-H 的 startColResize：按下记起点，document 上挂 mousemove/mouseup，松手即摘。
        */
       const startBoundaryResize = (side) => (event) => {
-        if (event === null || event === undefined) return;
-        if (Number(event.button) > 0) return;
-        if (typeof document === 'undefined') return;
-        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (!event || Number(event.button) > 0 || typeof document === 'undefined') return;
+        event.preventDefault?.();
         const handle = event.currentTarget;
         const startX = Number(event.clientX) || 0;
         const isRail = side === 'rail';
@@ -12991,10 +13860,11 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         if (handle && handle.dataset) handle.dataset.dragging = 'true';
         const onMove = (ev) => {
           const dx = (Number(ev?.clientX) || 0) - startX;
-          // 右栏贴右缘，往左拖才是变宽：delta 取 -dx；写成 startW + delta 与正文手柄的写法区分开。
+          // 右栏向左拖宽。
           const delta = isRail ? dx : -dx;
           const next = clampFocusSize(startW + delta, lo, hi);
-          if (isRail) { focusLayoutMemory.rail = next; setRailWidth(next); }
+          if (book) setBookWidths(old => ({ ...old, [side]: next }));
+          else if (isRail) { focusLayoutMemory.rail = next; setRailWidth(next); }
           else { focusLayoutMemory.chat = next; setChatWidth(next); }
         };
         const onUp = () => { stopBoundaryResize(); };
@@ -13024,6 +13894,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
        * 拖拽/显隐那条路径仍然负责写 focusLayoutMemory，所以这里写完，退出再进还是 520。
        */
       const widenForLesson = () => {
+        if (book) { setBookWidths(old => ({ ...old, chat: Math.max(chatWidth, 520) })); return; }
         if (lessonAutoWideDone === true) return;
         lessonAutoWideDone = true;
         if (chatWidth >= 480) return;
@@ -13377,13 +14248,14 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         if (!pane || !saved) return;
         pane.scrollTop=saved.readerTop; pane.focus?.({preventScroll:true});
         const onKey = event => {
-          if (event.key==='Escape') {event.preventDefault();studyModeMemory=false;setFocusReading(false);return;}
+          if (event.key==='Escape') {event.preventDefault();studyModeMemory=false;setFocusReading(false);exitSystemFullscreen();return;}
           if (event.key!=='Tab' || typeof pane.querySelectorAll!=='function') return;
-          const items=[...pane.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]')].filter(el=>el.tabIndex>=0&&el.getClientRects().length);
+          const chat = pane.closest?.('[data-book]')?.querySelector?.('.sa-focus-chat:not([hidden])');
+          const items=[pane,chat].filter(Boolean).flatMap(el=>[...el.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]')]).filter(el=>el.tabIndex>=0&&el.getClientRects().length);
           const first=items[0],last=items[items.length-1];
           if (!first){event.preventDefault();pane.focus();return;}
           if(event.shiftKey && (document.activeElement===first || document.activeElement===pane)){event.preventDefault();last.focus();}
-          else if(!event.shiftKey && (document.activeElement===last || !pane.contains(document.activeElement))){event.preventDefault();first.focus();}
+          else if(!event.shiftKey && (document.activeElement===last || (!pane.contains(document.activeElement) && !chat?.contains(document.activeElement)))){event.preventDefault();first.focus();}
         };
         window.addEventListener?.('keydown',onKey);
         return () => {
@@ -13479,6 +14351,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       // 树（2026-10-21 夜批2）：哪些分支是展开的；搜索时自动全展开，不用手点
       const openTree = savedTree.openTree;
       const setOpenTree = value => updateSubjectTree({ openTree: value });
+      const [compactPin, setCompactPin] = useState(null);
+      const compactBox = useRef(null);
       // 导图（2026-10-23 夜第二刀）：默认只展开到「章」，点章才铺出该章的知识点。
       // 68 个节点一屏铺满没法读；这里存的是**已展开的章名**，搜索/筛选非默认时自动全展开。
       const mindOpen = savedTree.mindOpen;
@@ -13521,12 +14395,15 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const effectiveCourseId = isTreeView ? treeCourseId : courseId;
       const keep = item => effectiveCourseId === '' || (String(item?.courseId ?? '').trim() || '__none__') === effectiveCourseId;
       const chooseTreeCourse = id => {
+        setCompactPin(null);
         studyModeMemory = false;
         setFocusReading(false); setFullBrowser(false); setBrowserCollapsed(false);
         setTreeCourseId(id); setCourseId(id); setSelected(null); setOpenPath(null); setDetail(null);
         setKpQuery(''); setKpFilter('all'); setKpMastery([]); setMarkNote(''); setMarkError('');
       };
       const selectForReading = (id, options = {}) => {
+        setCompactPin(null);
+        setPointChoice(null);
         setSelected(id); setFullBrowser(false); setBrowserCollapsed(id !== null);
         if (id === null) { studyModeMemory = false; setFocusReading(false); }
         setLectureHint(null);
@@ -13538,6 +14415,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         setOpenPath(null); setDetail(null);
       };
       const restoreCompactScroll = useCallback(box => {
+        compactBox.current = box;
         if (!box) return;
         const scroll = subjectTreeState(subjectTreesRef.current, treeCourseId).scroll.tree;
         box.scrollLeft = scroll.left; box.scrollTop = scroll.top;
@@ -13597,6 +14475,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const lectureCourses = objectList(docs.knowledgeAnalysis?.courses);
       const lectureCourse = lectureCourses.find((course) => String(course.courseId) === String(treeCourseId));
       const lectureRows = objectList(lectureCourse?.lectures);
+      const chapterOrder = rows => [...rows].sort((a,b)=>Number(a.no)-Number(b.no));
+      const orderedLectures = chapterOrder(lectureRows);
+      const chapterNumber = (lecture, rows = orderedLectures) => {
+        const index = rows.indexOf(lecture);
+        return index < 0 ? '' : '章讲义 ' + String(index+1).padStart(2,'0') + ' / ' + rows.length;
+      };
       const [lectureStyle, setLectureStyle] = useState('C');
       // 当前打开讲义在第几节（C2 学习模式翻节）：0-based；切章/切讲义时复位到 0。
       const [lectureSection, setLectureSection] = useState(0);
@@ -13660,6 +14544,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         }
         return null;
       })();
+      const lectureProgress = openLectureRow ? chapterNumber(openLectureRow.lecture,
+        chapterOrder(objectList(openLectureRow.course.lectures))) : '';
       // 讲义卡里的版本切换行：就摆在讲义正文正上方，切档不离开这份讲义。
       // W6（2026-10-30）：主行**只列当前生效版**；被 supersededBy 取代的历史版收进「历史 N 版」折叠，
       // 默认折叠、点开可回看（不删数据，符合 W4「永不删除旧版」）；老数据没有 supersededBy 时全部当当前版，行为不变。
@@ -13691,7 +14577,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             className: 'sa-dock sa-lecture-switch',
             style: { flexWrap: 'wrap', marginTop: 2, marginBottom: 8 },
           },
-          h('span', { className: 'sa-muted' }, `${lectureTitle(lecture)} · 讲义版本`),
+          h('span', { className: 'sa-muted' }, `${lectureProgress} · ${lectureTitle(lecture)} · 讲义版本`),
           h('span', { className: 'sa-lecture-links' }, ...currentEntries.map((style) => styleButton(style, false))),
           historyEntries.length === 0 ? null : h('button', {
             type: 'button',
@@ -14079,6 +14965,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           scrollToRef.current = null;
           return;
         }
+        const compact = compactBox.current;
+        if (compact?.querySelector?.('.sa-compact-leaf [aria-current="true"]')) {
+          scrollToRef.current = null;
+          locateCompact();
+          return;
+        }
         const row = document.getElementById('sa-kp-selected');
         if (row !== null && typeof row.scrollIntoView === 'function') {
           scrollToRef.current = null;
@@ -14212,7 +15104,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         : null;
       const safeSectionIndex = lectureSections === null ? 0 : Math.min(Math.max(lectureSection, 0), lectureSections.length - 1);
       const displayDetail = (lectureSections !== null && lectureSections.length > 0)
-        ? { ...detail, data: { ...detail.data, text: lectureSections[safeSectionIndex].body } }
+        ? { ...detail, data: { ...detail.data, text: lectureSections[safeSectionIndex].body,
+          annotationSection:{ source:detail.data.text, start:lectureSections[safeSectionIndex].start } } }
         : detail;
 
       // 正文卡与资料页共用同一个阅读面（W3a）；知识点页额外挂「去资料页看 / 专注阅读」与讲义版本行。
@@ -14365,6 +15258,45 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const selectedEvidence = summarizeKnowledgeEvidence(selectedNode?.evidence);
       // 详解（离线预生成）的查表在派生区统一算好了（见 analysisPoints / coverage），这里只取当前选中那条
       const selectedPoint = selectedNode === null ? null : (analysisPoints[selectedNode.id] ?? null);
+      const pointReading = focusReading && selectedNode !== null && openPath === null;
+      const readingCourseId = isTreeView ? treeCourseId : selectedNode?.courseId;
+      const directory = useMemo(() => readingCourseId
+        ? buildReadingDirectory(readingCourseId, docs.knowledgeNetwork?.nodes, docs.knowledgeOutline, docs.knowledgeMap, analysisPoints)
+        : null, [readingCourseId, docs.knowledgeNetwork?.nodes, docs.knowledgeOutline, docs.knowledgeMap, analysisPoints]);
+      const selectedPosition = directory?.byId.get(selected);
+      const readingPosition = pointReading ? selectedPosition : null;
+      const editions = useMemo(() => pointReading ? pointEditions(docs.materials, selectedNode) : [],
+        [pointReading, docs.materials, selectedNode]);
+      const [pointChoice, setPointChoice] = useState(null);
+      const [pointLoad, setPointLoad] = useState(null);
+      const [editionRetry, setEditionRetry] = useState(0);
+      const chosenEdition = pointChoice?.id === selected ? pointChoice.version : undefined;
+      // 带图正文优先；无图时默认严谨版，其余版本由读者手动选择。
+      const detailFigures = objectList(selectedPoint === null ? [] : selectedPoint.figures)
+        .filter(figure=>typeof figure.path === 'string' && figure.path.trim() !== '');
+      const defaultEdition = detailFigures.length ? 'original' : 'A';
+      const edition = editions.find(item => item.pointLecture.version === (chosenEdition ?? defaultEdition));
+      const editionPath = edition?.path;
+      useEffect(() => {
+        if (!editionPath || peekMaterialText(editionPath)) return;
+        let alive = true;
+        materialTextCached(editionPath).catch(() => null).then(data => {
+          if (alive) setPointLoad({ path: editionPath, data });
+        });
+        return () => { alive = false; };
+      }, [editionPath, editionRetry]);
+      const pointData = editionPath ? peekMaterialText(editionPath)
+        ?? (pointLoad?.path === editionPath ? pointLoad.data : undefined) : undefined;
+      const loadingEdition = !!editionPath && pointData === undefined;
+      const editionNodes = useMemo(() => pointData?.ok && !pointData.truncated
+        ? pointLecturePreview(pointData.text, edition) : null, [pointData, edition]);
+      const pointFile = editionNodes ? editionPath : 'kp:' + selected;
+      const changeEdition = version => {
+        setPointChoice({ id: selected, version });
+        if (version === 'original' && !loadingEdition && !editionNodes) return;
+        setDockState(null);
+        setReadingMarks({file:'',notes:[]});
+      };
       const reviewedText = selectedNode !== null && typeof selectedNode.reviewedAt === 'string' && selectedNode.reviewedAt !== ''
         ? `最近复习 ${new Date(selectedNode.reviewedAt).toLocaleString('zh-CN', { hour12: false })}`
         : '还没标记过';
@@ -14387,7 +15319,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         const summary = isQuestion
           ? (question === null
             ? `题目 ${ev?.id ?? ''}（题干缺失）`
-            : `题目 ${question.no ?? ev?.id ?? ''} · ${question.sourceFile ?? ''}`)
+            : `题目 ${question.no ?? ev?.id ?? ''}`)
           : `${ev?.file ?? ''} 第 ${ev?.page ?? '?'} 页`;
         return h('div', { key, style: { padding: '2px 0' } },
           h('div', { className: 'sa-dock', style: { gap: 6, flexWrap: 'wrap' } },
@@ -14398,7 +15330,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
               style: { textAlign: 'left', flexShrink: 1, minWidth: 0 },
               onClick: () => setOpenEvidence(expanded ? '' : key),
             }, `${expanded ? '▾' : '▸'} ${summary}`),
-            typeof target === 'string' && target !== ''
+            !isQuestion && typeof target === 'string' && target !== ''
               ? h('button', {
                 className: 'sa-btn',
                 title: '读这一页的原文',
@@ -14432,12 +15364,15 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const evidenceRows = (evidence, prefix) => (Array.isArray(evidence) ? evidence : [])
         .map((ev, index) => evidenceRow(ev, index, prefix));
 
+      const selectedQuestionEvidence = (Array.isArray(selectedNode?.evidence) ? selectedNode.evidence : [])
+        .filter((ev) => ev?.type === 'question');
+
       /**
        * 「详解」块（2026-10-23 夜，批 0）：内容来自 `资料分析.json`，离线预生成、点开即读。
        *
-       * 三条纪律：① 没分析过就写「未分析」，不拿别的来源冒充详解；
-       * ② 每块内容后面都尽量带出处（`sources`），点「看原文页」直接读那一页；
-       * ③ 详解只读 `资料分析.json`，不在面板上现场生成（生成走 `tools/analysis.mjs`）。
+       * 没分析过就写「未分析」，不拿别的来源冒充详解。
+       * 来源数据留在原数据中，供助手按需查询，不在知识点详情重复展开。
+       * 详解只读 \`资料分析.json\`，不在面板上现场生成（生成走 \`tools/analysis.mjs\`）。
        */
       // 详解正文的渲染小工具（行内 Markdown / 块级切分）已提到工厂作用域：
       // 测试要直接调 analysisInline / analysisBlockNodes，写在组件内部是拿不到的。
@@ -14449,10 +15384,16 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
        * 按 `学习台/图片/_index.json` 白名单下发。所以删掉图片目录只会让图消失，
        * 不会让知识点坏掉 —— 这也是为什么它不进 `资料索引.json`。
        */
-      const detailFigures = selectedPoint === null ? [] : (Array.isArray(selectedPoint.figures) ? selectedPoint.figures : [])
-        .filter((figure) => figure !== null && typeof figure === 'object'
-          && typeof figure.path === 'string' && figure.path.trim() !== '');
-      const analysisBlock = selectedPoint === null
+      // 普通阅读和收起左栏时没有可见的侧边工具，保留选区浮条。
+      const pointDock = pointReading && leftRailOpen
+        ? { dockPanel: true, onDockChange: reportDockChange }
+        : { onDockChange: pointReading ? reportDockChange : null };
+      const analysisBlock = loadingEdition
+        ? h('p', { role:'status', className:'sa-muted' }, '正在打开讲义…')
+        : editionNodes
+        ? h(AnnotationLayer, { key:pointFile, file:pointFile, text:pointData.text, mode:'preview',
+            nodes:editionNodes, onNotesChange:reportReadingNotes, ...pointDock })
+        : selectedPoint === null
         ? h('div', { className: 'sa-reading', style: { marginTop: 16 } },
           h('div', { className: 'sa-dock', style: { flexWrap: 'wrap' } },
             h('h3', { className: 'sa-section-title' }, '详解'),
@@ -14516,29 +15457,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                   ? h('div', { className: 'sa-muted', style: { fontSize: '0.875em', marginTop: 2 } }, '套路：', ...mathInlineNodes(example.method.trim(), 'mtd'))
                   : null)))
               : null,
-            (Array.isArray(selectedPoint.sources) ? selectedPoint.sources : []).filter((item) => item !== null && typeof item === 'object').length > 0
-              ? h('div', { className: 'sa-reading', style: { marginTop: 16 } },
-                h('h4', { className: 'sa-section-title' }, '来历'),
-                ...selectedPoint.sources.filter((item) => item !== null && typeof item === 'object').map((source, index) => {
-                  const file = typeof source.file === 'string' ? source.file : '';
-                  const page = Number(source.page);
-                  return h('div', { key: `src${index}`, className: 'sa-dock', style: { gap: 6, flexWrap: 'wrap', marginTop: 2 } },
-                    h('span', { className: 'sa-grow', style: { fontSize: 14 } },
-                      `${file}${Number.isFinite(page) && page > 0 ? ` · 第 ${page} 页` : ''}`,
-                      // 2026-10-27 晚：引文里的公式同样要排版，否则 `$\boldsymbol{D}$` 这种会原样露出
-                      ...(typeof source.quote === 'string' && source.quote !== ''
-                        ? [' —— 「', ...mathInlineNodes(source.quote, `srcq${index}`), '」']
-                        : [])),
-                    file !== ''
-                      ? h('button', {
-                        className: 'sa-btn',
-                        style: { padding: '0 6px', fontSize: 14 },
-                        title: '读这一页的原文（只读）',
-                        onClick: () => showMaterial(file, Number.isFinite(page) && page > 0 ? page : undefined),
-                      }, '看原文页')
-                      : null);
-                }))
-              : null,
+
           ];
           // 正文纯文本（供批注锚点定位）：取渲染后的叶子文本，保证与界面显示一致。
           const analysisBody = annotationRenderedText(analysisChildren);
@@ -14548,10 +15467,10 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             return h('div', { className: 'sa-reading', style: { marginTop: 16 } }, ...analysisChildren);
           }
           return h('div', { style: { marginTop: 16 } },
-            h(AnnotationLayer, { file: kpFile, text: analysisBody, mode: 'preview', nodes: analysisChildren, onNotesChange: reportReadingNotes, dockPanel: true, onDockChange: reportDockChange }));
+            h(AnnotationLayer, { key: kpFile, file: kpFile, text: analysisBody, mode: 'preview', nodes: pointReading ? bookParagraphs(analysisChildren) : analysisChildren, onNotesChange: reportReadingNotes, ...pointDock }));
         })();
 
-      const nodeCard = selectedNode === null ? null : h('div', { className: 'sa-card sa-node-detail', id: 'sa-kp-detail' },
+      const nodeHeading = !selectedNode || pointReading ? [] : [
         h('div', { className: 'sa-dock' },
           h('h3', { className: 'sa-grow sa-detail-title' }, selectedNode.name ?? '(未命名)'),
           // 有正文打开时，专注阅读按钮挂在上面那张讲义/正文卡上，详情卡不再重复放一个
@@ -14565,8 +15484,21 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           selectedEvidence.total === 0 ? pill('未验证', 'soon') : null,
           selectedNode.marked === true ? pill('重点', 'today') : null),
         h('div', { className: 'sa-muted', style: { fontSize: 14, marginTop: 2 } },
-          [courseName(selectedNode.courseId), selectedNode.chapter, selectedNode.section, selectedNode.subsection, reviewedText]
+          [selectedPosition ? '知识点 ' + pointProgress(selectedPosition) : '', courseName(selectedNode.courseId), selectedNode.chapter, selectedNode.section, selectedNode.subsection, reviewedText]
             .filter((part) => typeof part === 'string' && part !== '').join(' · ')),
+      ];
+      const relatedPractice = selectedQuestionEvidence.length > 0
+          ? h('section', {
+            className: 'sa-kp-related',
+            'aria-label': '关联练习',
+            style: { marginTop: 12, padding: 12, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 'var(--sa-r2,var(--dsw-radius-md,8px))', background: 'var(--dsw-alias-bg-layer-2)' },
+          },
+          h('div', { className: 'sa-dock sa-kp-related-head' },
+            h('h4', { className: 'sa-grow sa-kp-related-title' }, '关联练习'),
+            pill(`${selectedQuestionEvidence.length} 题`, 'soon')),
+          ...evidenceRows(selectedQuestionEvidence, 'sel-questions'))
+          : null;
+      const pointControls = !selectedNode ? [] : [
         h('div', { className: 'sa-dock', style: { marginTop: 8, flexWrap: 'wrap' } },
           h('span', { className: 'sa-muted' }, '掌握度'),
           ...MASTERY_LABELS.map((label, level) => h('button', {
@@ -14697,13 +15629,49 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         typeof selectedNode.note === 'string' && selectedNode.note !== ''
           ? h('div', { className: 'sa-muted', style: { marginTop: 6 } }, selectedNode.note)
           : null,
+      ];
+      const nodeCard = selectedNode === null ? null : h('div', {
+        className: pointReading ? 'sa-point-paper' : 'sa-card sa-node-detail', id: 'sa-kp-detail',
+      },
+        ...nodeHeading,
+        ...(pointReading ? [
+          h('div', { className:'sa-point-extras', key:selectedNode.id },
+            h('span',{className:'sa-book-kicker'},readingPosition?.extra ? '未归节' : selectedNode.subsection || selectedNode.section || '知识点',
+              readingPosition ? '　·　' + pointProgress(readingPosition) : ''),
+            relatedPractice ? h('details',null,h('summary',null,'关联练习 · '+selectedQuestionEvidence.length),relatedPractice) : null,
+            h('details',null,
+              h('summary',null,(selectedNode.marked?'★ ':'') + (MASTERY_LABELS[selectedMastery] || '未学') + ' · 管理'),
+              h('div',{className:'sa-point-controls'},
+                selectedPoint ? h('div',{className:'sa-muted'},[selectedPoint.level,...(Array.isArray(selectedPoint.keywords) ? selectedPoint.keywords : [])].filter(Boolean).join(' · ')) : null,
+                h('span',{className:'sa-muted'},reviewedText), ...pointControls,
+                markNote ? h('p',{role:'status'},markNote) : null))),
+          editions.length ? h('div',{className:'sa-point-sources',key:'source-'+selected},
+            h('div',{className:'sa-point-tabs',role:'group','aria-label':'阅读内容'},
+              ...editions.map(item=>h('button',{type:'button',key:item.path,
+                'aria-pressed':edition===item && (loadingEdition || !!editionNodes),
+                title:'知识点讲义 · '+item.pointLecture.generatedAt,
+                onClick:()=>{
+                  if (item !== edition) changeEdition(item.pointLecture.version);
+                  else if (!loadingEdition && !editionNodes) {
+                    MATERIAL_TEXT_CACHE.delete(materialCacheKey(editionPath));
+                    setPointLoad(null);
+                    setEditionRetry(attempt => attempt + 1);
+                    setDockState(null);
+                    setReadingMarks({file:'',notes:[]});
+                  }
+                }},
+                POINT_EDITION_NAMES[item.pointLecture.version])),
+              h('button',{type:'button','aria-pressed':!loadingEdition && !editionNodes,
+                title:'查看原详解、内联配图和已有批注',onClick:()=>{if(edition) changeEdition('original');}},detailFigures.length ? '图文详解与批注' : '原详解与批注'),
+              h('small',null,editionNodes ? edition.pointLecture.generatedAt : loadingEdition ? '' : selectedPoint?.generatedAt?.slice(0,10))),
+            editionNodes && detailFigures.length ? h('details',{className:'sa-point-figures'},
+              h('summary',null,'配图 · '+detailFigures.length),
+              ...detailFigures.map((fig,i)=>analysisFigureNode(fig,i,'lecture-fig-'+i))) : null,
+            editionPath && !loadingEdition && !editionNodes
+              ? h('div',{role:'status'},'讲义读取失败或与知识点不符，已显示原详解。点击讲义名称可重试。') : null) : null,
+          loadingEdition || editionNodes || /^#\s+\S/mu.test(selectedPoint?.explain || '') ? null : h('h1',{'data-point-heading':'1'},selectedNode.name),
+        ] : [relatedPractice, ...pointControls]),
         analysisBlock,
-        // 证据块放详情卡最末尾（详解正文之后）：先看详解，再看支撑它的题目/资料页
-        evidenceRows(selectedNode.evidence, 'sel').length === 0
-          ? null
-          : h('div', { style: { marginTop: 6 } },
-            h('div', { className: 'sa-muted' }, '证据'),
-            ...evidenceRows(selectedNode.evidence, 'sel')),
         markError === '' ? null : h('div', { className: 'sa-error', style: { marginTop: 6 } }, markError));
 
       const addNodeCard = h('div', { className: 'sa-card' },
@@ -15362,47 +16330,101 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         ));
 
 
-      // 紧凑目录用于日常选择；完整导图/目录按需展开。
-      const compactTreeRow = entry => {
+      // 分栏目录的行共享同一个滚动父级，选中分支才能在两个边缘停靠，且不受子树高度限制。
+      const branches = isTreeView && directory ? compactReadingBranches(tree, directory) : [];
+      const treeExpanded = entry => kpQuery.trim() !== '' || openTree.includes(entry.key);
+      const chapterEntry = openLectureRow ? branches.find(entry=>entry.kind==='chapter' && isOpenChapter(lectureForEntry(entry))) : null;
+      const currentPath = compactBranchPath(branches, chapterEntry?.key || (selectedNode ? 'node:' + selectedNode.id : null));
+      const manualPath = compactBranchPath(branches, compactPin);
+      const trail = manualPath.length ? manualPath : currentPath;
+      const visiblePath = [];
+      for (const entry of trail) {
+        visiblePath.push(entry);
+        if (!treeExpanded(entry)) break;
+      }
+      const pin = visiblePath.at(-1);
+      const fullPinPath = trail.map(item=>item.kind==='group' ? '本节知识点' : item.label).join(' › ');
+      const pinPath = trail.map(item=>item.kind==='sub' ? item.ctx?.subsection || item.label
+        : item.kind==='section' ? item.ctx?.section || item.label
+        : item.kind==='group' ? '本节知识点' : item.label).join(' › ');
+      const compactTreeRow = (entry, parent) => {
         if (entry.kind === 'node') {
           const active = selected === entry.node.id;
+          const number = pointNumber(directory?.byId.get(entry.node.id));
           return h('li', { key: entry.key, className: 'sa-compact-leaf' },
             h('button', { type: 'button', className: 'sa-compact-point', 'aria-current': active ? 'true' : undefined,
               title: entry.label, onClick: () => selectForReading(entry.node.id) },
-              h('span', { className: 'sa-compact-dot', 'aria-hidden': true }, active ? '●' : '·'),
+              h('span', { className: 'sa-compact-serial' }, number),
               h('span', null, renderMatched(entry.label, kpQuery))));
         }
-        const open = kpQuery.trim() !== '' || openTree.includes(entry.key);
+        const open = treeExpanded(entry);
         const lecture = entry.kind === 'chapter' ? lectureForEntry(entry) : null;
         const isChapter = entry.kind === 'chapter';
         // 章行拆成两个按钮（2026-10-29 用户定，2026-11-23 方案 C 修订）：左边箭头管展开/收起；
         // 右边名称点一下＝先展开这一层、再在阅读区读该章讲义（无讲义只展开，不弹空卡）。
         // 讲义版本不再堆在左边（`讲义 A/B/C` 三颗），统一在右侧讲义正文上方那排切。
         const active = isOpenChapter(lecture);
-        return h('li', { key: entry.key, className: 'sa-compact-branch', 'data-kind': entry.kind },
+        const pinned = entry === pin;
+        return [h('li', { key: entry.key, className: 'sa-compact-branch', 'data-kind': entry.kind,
+          'data-pinned':pinned?'true':undefined, 'data-in-path':visiblePath.includes(entry)?'true':undefined },
           h('div', { className: 'sa-compact-row' },
             h('button', { type: 'button', className: 'sa-compact-arrow-btn', 'aria-expanded': open,
               'aria-label': `${open ? '收起' : '展开'} ${String(entry.label ?? '').trim()}`,
               title: open ? '收起这一层' : '展开这一层',
-              onClick: (event) => { event.stopPropagation(); toggleTreeNode(entry.key); } },
+              onClick: (event) => { event.stopPropagation(); toggleTreeNode(entry.key);
+                setCompactPin(open ? parent?.key ?? null : entry.key);
+              } },
               h('span', { className: 'sa-compact-arrow', 'aria-hidden': true }, open ? '▾' : '▸')),
             h('button', { type: 'button', className: 'sa-compact-point', 'aria-current': active ? 'true' : undefined,
               title: isChapter ? `在右侧读「${String(entry.label ?? '').trim()}」的讲义` : entry.label,
-              onClick: () => (isChapter ? handleChapterClick(entry) : toggleTreeNode(entry.key)) },
-              h('span', { className: 'sa-compact-name' }, renderMatched(entry.label, kpQuery)),
-              h('span', { className: 'sa-compact-count' }, active ? '讲义' : String(entry.count || 0)))),
-          open && entry.children?.length ? h('ul', { className: 'sa-compact-children' }, entry.children.map(compactTreeRow)) : null);
+              onClick: () => {
+                isChapter ? handleChapterClick(entry) : toggleTreeNode(entry.key);
+                setCompactPin(!isChapter && open ? parent?.key ?? null : entry.key);
+              } },
+              h('span', { className: 'sa-compact-name' }, renderMatched(entry.kind==='group'?'本节知识点':entry.label, kpQuery)),
+              lecture ? h('span',{className:'sa-compact-count',title:chapterNumber(lecture)},'讲义 '+String(orderedLectures.indexOf(lecture)+1).padStart(2,'0'))
+                : h('span', { className: 'sa-compact-count' }, String(entry.count || 0))))),
+          ...(open ? entry.children.flatMap(child=>compactTreeRow(child,entry)) : [])];
       };
+      const locateCompact = () => {
+        const box = compactBox.current;
+        const row = box?.querySelector?.('.sa-compact-point[aria-current="true"]');
+        if (!row || !box.clientHeight) return;
+        const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top;
+        box.scrollTop += top - (box.clientHeight - row.offsetHeight) / 2;
+      };
+      const revealCompact = () => {
+        if (!currentPath.length) return;
+        setCompactPin(null);
+        setOpenTree([...new Set([...openTree,...currentPath.map(entry=>entry.key)])]);
+        if (typeof window !== 'undefined') window.requestAnimationFrame?.(locateCompact);
+      };
+      const lastBook = useRef(false);
+      useEffect(() => {
+        const fromBook = lastBook.current;
+        lastBook.current = focusReading;
+        if (fromBook && !focusReading && isTreeView) revealCompact();
+      }, [focusReading]);
       const compactTree = h('div', { className: 'sa-compact-scroll', key: treeCourseId, ref: restoreCompactScroll,
         'data-tree-course': treeCourseId, onScroll: event => saveTreeScroll('tree', event), tabIndex: 0,
         'aria-label': '当前学科知识目录' },
         netRows.length === 0 ? h('p', { className: 'sa-muted' }, netNodes.length === 0 ? '还没有知识网络，可先整理知识点候选.json。' : '当前学科还没有知识点，可切换学科查看。')
           : kpFiltered.length === 0 ? h('p', { className: 'sa-muted' }, '没有匹配的知识点，请调整搜索或筛选。')
-          : h('ul', { className: 'sa-compact-tree' }, tree.map(compactTreeRow)));
+          : h('ul', { className: 'sa-compact-tree' }, branches.flatMap(entry=>compactTreeRow(entry,null))));
+      const browserContext = openLectureRow !== null
+        ? lectureProgress + ' · ' + lectureTitle(openLectureRow.lecture)
+        : selectedNode !== null
+          ? pointProgress(selectedPosition) + ' · ' + selectedNode.name
+          : '尚未选择知识点或讲义';
       const browsingHeader = h('div', { className: 'sa-browser-head' },
         h('div', { className: 'sa-browser-caption' },
-          h('strong', null, (treeCourses.find(item => item.id === treeCourseId)?.name || '学科') + ' · 知识树'),
-          h('span', { className: 'sa-muted' }, '点名称阅读，点箭头展开')),
+          h('strong', null, treeCourses.find(item => item.id === treeCourseId)?.name || '知识树'),
+          h('span', { className: 'sa-muted' }, (directory?.byId.size || 0) + ' 个知识点')),
+        h('div',{className:'sa-compact-trail',title:fullPinPath,tabIndex:pinPath?0:undefined},
+          pinPath || '点名称阅读，点箭头展开'),
+        h('div', { className: 'sa-browser-context', role: 'status', 'aria-label': '当前位置' },
+          h('button', { type:'button',className:'sa-browser-context-value',disabled:!currentPath.length,
+            title:currentPath.length?'定位到 '+browserContext:browserContext, onClick:revealCompact }, browserContext)),
         h('button', { type: 'button', className: 'sa-btn sa-browser-toggle',
           'aria-expanded': !browserCollapsed, 'aria-controls': 'sa-browser-content',
           onClick: () => setBrowserCollapsed(value => !value) }, browserCollapsed ? '更换知识点' : '收起目录'),
@@ -15672,7 +16694,11 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             h('button', { type: 'button', className: 'sa-btn', 'data-action': 'cancel', onClick: () => actions.cancel() }, '取消')));
       })();
 
+      // 两条入口共用阅读外框，翻页与批注各自沿用原数据。
+      const book = pointReading || (focusReading && openLectureRow !== null);
       const clockSlotContent = h('div', { className: 'sa-clock' },
+        book ? h('select', {className:'sa-book-clock-mode', 'aria-label':'计时方式',value:clockMode,onChange:e=>setClockMode(e.target.value)},
+          h('option',{value:'stopwatch'},'正计时'),h('option',{value:'pomodoro'},'番茄钟')) : null,
         h('div', { className: 'sa-clock-tabs', role: 'group', 'aria-label': '计时模式' },
           h('button', { type: 'button', className: `sa-btn sa-clock-tab${clockMode === 'stopwatch' ? ' primary' : ''}`, 'aria-pressed': clockMode === 'stopwatch' ? 'true' : 'false', onClick: () => setClockMode('stopwatch') }, '正计时'),
           h('button', { type: 'button', className: `sa-btn sa-clock-tab${clockMode === 'pomodoro' ? ' primary' : ''}`, 'aria-pressed': clockMode === 'pomodoro' ? 'true' : 'false', onClick: () => setClockMode('pomodoro') }, '番茄钟')),
@@ -15698,7 +16724,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       // 序列来源（2026-11-17 改为按节翻）：
       //   - 打开的是讲义 → 本章讲义正文按「节」切片（splitLectureSections），序列=节；本章最后一节
       //     「下一篇」跨到下一章讲义的第一节；第一章第一节「上一篇」/ 最后一章最后一节「下一篇」灰（到头停）。
-      //   - 否则 → 知识点序列（netRows 顺序），保持原样。
+      //   - 知识点沉浸页按教材顺序，未归节单独翻页；其他资料仍保留原序列。
       const pagerState = (() => {
         if (openLectureRow !== null) {
           // 本章讲义正文（detail.data.text）→ 节切片；detail 未就绪时给一节占位，避免闪 0/0。
@@ -15706,12 +16732,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           const sections = splitLectureSections(chapterText);
           const idx = Math.min(Math.max(lectureSection, 0), sections.length - 1);
           // 兄弟章（本课程讲义按章号升序）用于跨章翻。
-          const ordered = [...lectureRows].sort((a, b) => Number(a?.no ?? 0) - Number(b?.no ?? 0));
+          const ordered = orderedLectures;
           const chapterIdx = ordered.findIndex((item) => String(item?.no) === String(openLectureRow.lecture?.no));
           return { kind: 'lecture', list: sections, index: idx, labelOf: (item) => String(item?.title ?? ''), ordered, chapterIdx };
         }
-        const list = netRows;
-        const idx = list.findIndex((item) => String(item?.id) === String(selected));
+        const list = readingPosition?.list ?? netRows;
+        const idx = readingPosition?.index ?? list.findIndex((item) => String(item?.id) === String(selected));
         return { kind: 'node', list, index: idx, labelOf: (item) => String(item?.name ?? '未命名') };
       })();
       const pagerGoto = (state, targetIndex) => {
@@ -15737,6 +16763,15 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         }
         const item = state.list[targetIndex];
         if (item === undefined || item === null) return;
+        if (pointReading) {
+          if (narrowBook) switchRail(false);
+          if (item.id === selected) return;
+          setOpenEvidence('');
+          setDockState(null);
+          setReadingMarks({ file: '', notes: [] });
+          setMarkNote('');
+          setMarkError('');
+        }
         selectForReading(item.id);
       };
       const pagerCanPrev = pagerState.kind === 'lecture'
@@ -15765,6 +16800,168 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
               ...pagerState.list.map((item, i) => h('option', { key: String(item?.id ?? item?.no ?? i), value: String(i) }, pagerState.labelOf(item)))));
 
 
+      const bookPane = useRef(null);
+      const bookHighlight = useRef(null);
+      const bookDock = useCallback((file, state) => {
+        bookHighlight.current = state?.actions?.highlightSelection;
+      }, []);
+      const [bookMode, setBookMode] = useState('preview');
+      const [bookWidths, setBookWidths] = useState({});
+      const [viewport, setViewport] = useState(() => typeof window === 'undefined' ? 1440 : window.innerWidth || 1440);
+      useEffect(() => {
+        if (!book || typeof window === 'undefined') return;
+        const resize = () => setViewport(window.innerWidth || 1440);
+        resize();
+        window.addEventListener?.('resize', resize);
+        return () => window.removeEventListener?.('resize', resize);
+      }, [book]);
+      const narrowBook = book && viewport <= 900;
+      const bookLeft = Math.min(bookWidths.rail ?? Math.round(viewport * .20), Math.max(240, Math.round(viewport * .30)));
+      const bookRight = Math.min(bookWidths.chat ?? Math.round(viewport * .24), Math.max(300, Math.round(viewport * .38)));
+      const railWidth = book ? Math.max(190, bookLeft) : panelRailWidth;
+      const chatWidth = book ? Math.max(260, bookRight) : panelChatWidth;
+      const switchRail = value => {
+        if (narrowBook && value) setRightChatOpen(false);
+        setLeftRailOpen(value);
+      };
+      const switchChat = value => {
+        if (narrowBook && value) setLeftRailOpen(false);
+        setRightChatOpen(value);
+      };
+      useEffect(() => {
+        if (!book) return;
+        setLeftRailOpen(!narrowBook);
+        setRightChatOpen(!narrowBook);
+        return () => {
+          setLeftRailOpen(focusLayoutMemory.left !== false);
+          setRightChatOpen(focusLayoutMemory.right !== false);
+        };
+      }, [book, narrowBook]);
+      const [quote, setQuote] = useState(null);
+      const [bookHint, setBookHint] = useState('');
+      const [bookNight, setBookNight] = useState(null);
+      const savedRails = useRef(null);
+      const toggleQuiet = () => {
+        if (leftRailOpen || rightChatOpen) {
+          savedRails.current = [leftRailOpen, rightChatOpen];
+          switchRail(false); switchChat(false);
+        } else {
+          const [left, right] = savedRails.current || [true, true];
+          switchRail(left); switchChat(right);
+        }
+      };
+      useEffect(() => {
+        if (!book) return;
+        if (bookPane.current) bookPane.current.scrollTop = 0;
+        setBookHint('');
+      }, [book, openPath, safeSectionIndex, selected, editionPath]);
+      useEffect(() => {
+        if (!book || !leftRailOpen) return;
+        const active = readerRef.current?.querySelector?.('.sa-book-toc [aria-current="true"]');
+        const toc = active?.closest?.('.sa-book-toc');
+        if (pointReading && toc) {
+          active.parentElement.open = true;
+          // 在吸顶小节标题下对齐完整条目，尽量留出上、下篇。只滚目录，不挪动外侧工具栏或正文。
+          const heading = active.parentElement.firstElementChild;
+          const prev = active.previousElementSibling;
+          const space = toc.clientHeight - heading.offsetHeight - active.offsetHeight;
+          const first = prev && prev !== heading && prev.offsetHeight + 4 <= space ? prev : active;
+          toc.scrollTop += first.getBoundingClientRect().top - toc.getBoundingClientRect().top - heading.offsetHeight;
+        } else active?.scrollIntoView?.({block:'nearest'});
+      }, [book, pointReading, openPath, safeSectionIndex, selected, leftRailOpen]);
+      const citeSelection = () => {
+        const sel = window.getSelection?.();
+        if (!sel?.toString().trim() || !bookPane.current?.contains(sel.anchorNode) || !bookPane.current.contains(sel.focusNode)) {
+          setBookHint('请先选中正文中的一段文字');
+          return;
+        }
+        setQuote({ text: sel.toString().trim() });
+        switchChat(true);
+        setBookHint('');
+      };
+      const bookButton = (label, onClick, props = {}) => h('button', { type:'button', onClick, ...props }, label);
+      const sections = pointReading ? pagerState.list : (lectureSections || []);
+      const currentIndex = pointReading ? pagerState.index : safeSectionIndex;
+      const readingCourse = pointReading ? selectedNode.courseId : openLectureRow?.course?.courseId;
+      const readingTitle = pointReading ? readingPosition?.chapter.label || selectedNode.chapter || '知识点' : openLectureRow?.lecture?.title;
+      const readingTrail = pointReading ? [readingTitle, readingPosition?.section.label].filter(Boolean).join('　/　') : openLectureRow ? lectureTitle(openLectureRow.lecture) : '';
+      const bookItems = book && !pointReading ? sections.map((section, index) => {
+        const { title } = section;
+        const prefix = title.match(/^问题\s*\d+/u)?.[0];
+        const name = prefix ? title.slice(prefix.length).replace(/^[\s:：、.]+/u, '') : title;
+        return { label: prefix || ('第 ' + (index + 1) + ' 节'), name: name || title };
+      }) : [];
+      const currentItem = pointReading ? selectedNode : bookItems[currentIndex];
+      const jumpToPoint = node => {
+        const target = directory?.byId.get(node?.id);
+        if (target) pagerGoto(target, target.index);
+      };
+      const directoryPicker = (label, options, current) => h('label',{className:'sa-point-picker'},
+        h('span',{'aria-hidden':true},current.label),
+        h('select',{'aria-label':label,title:current.label,value:current.first.id,
+          onChange:event=>jumpToPoint(options.find(item=>item.first.id===event.target.value)?.first)},
+          ...options.map(item=>h('option',{key:item.first.id,value:item.first.id},
+            item.label + (item.label==='未归节' ? '（'+directory.extras.length+'）' : '')))));
+      const pointToc = readingPosition ? readingPosition.section.groups.map(group => {
+        const active = group === readingPosition.group;
+        const count = group.nodes.length;
+        return h('details',{className:'sa-point-group',key:group.nodes[0].id+'-'+active,open:active},
+          h('summary',{className:'sa-point-group-title'},
+            h('span',null,group.label),
+            h('small',null,active ? (currentIndex-group.start+1)+' / '+count : count)),
+          ...group.nodes.map((node,i)=>bookButton([
+            h('small',{key:'no'},pointNumber(directory.byId.get(node.id))),
+            h('span',{key:'name'},node.name || '未命名')
+          ],()=>jumpToPoint(node),{key:node.id,title:node.name,tabIndex:node.id===selected || (!active && !i)?0:-1,
+            'aria-current':node.id===selected?'true':undefined})));
+      }) : null;
+      const neighborName = delta => {
+        const node = pointReading && sections[currentIndex+delta];
+        return node ? [node.subsection || node.section, node.name].filter(Boolean).join('　') : undefined;
+      };
+      const selectText = { onMouseDown:e=>e.preventDefault(), 'data-annotation-guard':'1' };
+      const highlight = () => {
+        const apply = pointReading
+          ? (dockState?.file === pointFile && !loadingEdition ? dockState.actions?.highlightSelection : null)
+          : bookHighlight.current;
+        setBookHint(apply?.() ? '' : '请先选中正文中的一段文字');
+      };
+      const scaleBook = scale => {
+        const pane = bookPane.current;
+        const fraction = pane ? pane.scrollTop / Math.max(1, pane.scrollHeight - pane.clientHeight) : 0;
+        setReadScale(Math.max(READ_SCALE_MIN, Math.min(READ_SCALE_MAX, scale)));
+        if (pane) window.requestAnimationFrame(() => { pane.scrollTop = fraction * (pane.scrollHeight - pane.clientHeight); });
+      };
+      const bookStrip = book ? h('div', { className:'sa-book-strip', 'data-windowed':!systemFullscreen },
+        bookButton(pointReading ? '返回目录' : '返回知识点', exitFocusReading, {className:'sa-book-outline'}),
+        bookButton('功能栏', () => switchRail(!leftRailOpen), {'aria-expanded':leftRailOpen}),
+        h('span',{className:'sa-book-trail'},courseName(readingCourse), '　/　',readingTrail),
+        h('span',{className:'sa-spacer'}),
+        h(ArtStylePicker,{value:artStyle,onChange:onArtStyleChange,fullNames:true}),
+        h('small',{className:'sa-book-mode'},systemFullscreen ? '全屏' : '窗口铺满'),
+        narrowBook ? null : bookButton(leftRailOpen || rightChatOpen ? '专注阅读' : '恢复分栏',toggleQuiet),
+        bookButton(systemFullscreen ? '退出全屏' : '全屏',systemFullscreen ? exitSystemFullscreen : requestSystemFullscreen),
+        bookButton('AI 助手',()=>switchChat(!rightChatOpen),{'aria-expanded':rightChatOpen})) : null;
+      const bookPage = book ? h('article',{className:'sa-book-page'},
+        h('div',{className:'sa-book-tools'},
+          h('strong',{title:currentItem?.name},pointReading ? currentItem?.name : readingTitle),
+          h('span',{className:'sa-spacer'}),
+          bookButton('高亮',highlight,selectText),
+          bookButton('引用提问',citeSelection,selectText),
+          bookButton('A−',()=>scaleBook(readScale-READ_SCALE_STEP),{disabled:readScale<=READ_SCALE_MIN,'aria-label':'缩小正文',className:'sa-book-outline'}),
+          bookButton(Math.round(readScale*100)+'%',()=>scaleBook(1),{title:'重置字号'}),
+          bookButton('A+',()=>scaleBook(readScale+READ_SCALE_STEP),{disabled:readScale>=READ_SCALE_MAX,'aria-label':'放大正文',className:'sa-book-outline'})),
+        h('div',{className:'sa-book-sheet',ref:bookPane,tabIndex:0,'aria-label':pointReading?'知识点正文':'讲义正文'},
+          bookHint ? h('div',{className:'sa-book-notice',role:'status'},bookHint) : null,
+          pointReading ? null : h('div',{className:'sa-book-kicker'},lectureProgress+'　·　'+readingTitle+'　·　版本 '+openLectureRow.style.key),
+          pointReading ? nodeCard : detail?.status==='ready' && !detail.pending
+            ? MaterialReadingCard({detail:displayDetail,openPath,onNotesChange:reportReadingNotes,bookTools:{mode:bookMode,onDockChange:bookDock}})
+            : detailCard),
+        h('footer',{className:'sa-book-bottom'},
+          bookButton(pointReading?'上一知识点':'上一题',()=>pagerGoto(pagerState,pagerState.index-1),{title:neighborName(-1),disabled:!pagerCanPrev || !currentItem || detail?.pending,className:'sa-book-outline'}),
+          h('span',null,readingPosition ? (readingPosition.extra?'未归节 ':'知识点 ') + pointProgress(readingPosition)
+            : sections.length ? (currentItem?.label.startsWith('问题') ? '问题 ' : '章节 ') + (currentIndex+1)+' / '+sections.length : '读取中…'),
+          bookButton(pagerCanNext?(pointReading?'下一知识点':'下一题'):'返回目录',pagerCanNext?()=>pagerGoto(pagerState,pagerState.index+1):exitFocusReading,{title:neighborName(1),disabled:!currentItem || detail?.pending,className:'sa-book-next'}))) : null;
       const treeWorkspace = h('div', { className: 'sa-learning-layout', 'data-full-browser': fullBrowser ? 'true' : 'false',
         'data-browser-collapsed': browserCollapsed ? 'true' : 'false' },
         h('section', { className: 'sa-browser-pane', 'aria-label': '选择知识点' }, browsingHeader,
@@ -15780,10 +16977,27 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           style: { '--sa-read-scale': String(readScale), ...(focusReading && colWidth != null ? { '--sa-read-col': colWidth + 'px' } : {}),
             ...(focusReading ? { '--sa-focus-rail': (leftRailOpen ? railWidth : 0) + 'px', '--sa-focus-chat': (rightChatOpen ? chatWidth : 0) + 'px',
               // 块 A：右栏顶部的让位值（宿主顶栏高度，进专注时量一次，量不到 48px）
-              '--sa-focus-chat-top': focusChatTopPx() } : {}) },
+              '--sa-focus-chat-top': systemFullscreen ? '0px' : focusChatTopPx() } : {}) },
           'aria-label': selectedNode ? '知识点阅读：' + selectedNode.name : '知识点阅读区' },
+          bookStrip,
           focusReading && leftRailOpen ? h('div',{className:'sa-focus-header sa-study-header','data-focus-three-col':'true','data-rail-more':railMoreOpen?'open':'closed',style:{ '--sa-focus-rail': railWidth + 'px' }},
-            h('strong',null,focusReadingTitle),
+            book ? h('small',null,courseName(readingCourse)) : null,
+            readingPosition ? directoryPicker('跳转到章',directory.contents,readingPosition.chapter)
+              : h('strong',null,book ? readingTitle + ' · 讲义 ' + openLectureRow.style.key : focusReadingTitle),
+            readingPosition ? directoryPicker('跳转到节',readingPosition.chapter.sections,readingPosition.section) : null,
+            book ? h('nav',{className:'sa-book-toc','aria-label':pointReading?'本课知识点':'本章目录',
+              onKeyDown:event=>{
+                if (event.target.tagName!=='BUTTON') return;
+                const buttons=[...event.currentTarget.querySelectorAll('button')].filter(b=>b.getClientRects().length);
+                const index=buttons.indexOf(event.target);
+                const next={ArrowUp:buttons[index-1],ArrowDown:buttons[index+1],
+                  Home:buttons[0],End:buttons.at(-1)}[event.key];
+                if (next?.focus) {event.preventDefault();next.focus();}
+              }},
+              pointToc || bookItems.map((item,i)=>bookButton([
+                h('small',{key:'label'},item.label,i===currentIndex?' · 当前':''),
+                h('span',{key:'title'},item.name)
+              ],()=>pagerGoto(pagerState,i),{key:i,title:item.name,tabIndex:i===currentIndex?0:-1,'aria-current':i===currentIndex?'true':undefined}))) : null,
             // 三栏探针：左栏可隐藏（隐藏后左侧浮出「显示左栏」）；Esc 仍可退出学习模式。
             h('button',{type:'button',className:'sa-btn','data-sa-hide':'left','aria-label':'隐藏左栏','title':'隐藏左栏（隐藏后点左侧浮标恢复；Esc 退出学习模式）',onClick:()=>toggleLeftRail(false)},'⟨ 收起左栏'),
             // 学习模式顶部三功能位（2026-11-17 C1）：本阶段只占位空壳，阶段二/三往三个 slot 里填内容。
@@ -15791,7 +17005,16 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             h('div',{className:'sa-study-slots','aria-label':'学习模式工具栏'},
               h('div',{className:'sa-study-slot sa-study-clock','data-slot':'clock'}, clockSlotContent),
               h('div',{className:'sa-study-slot sa-study-switch','data-slot':'switch'}, switchSlotContent),
-              h('div',{className:'sa-study-slot sa-study-marks','data-slot':'marks'}, marksSlotContent)),
+              h('div',{className:'sa-study-slot sa-study-marks','data-slot':'marks'},book
+                ? h('details',null,h('summary',null,'高亮索引'),marksSlotContent) : marksSlotContent)),
+            book ? h('details',{className:'sa-book-editions'},h('summary',null,pointReading?'布局设置':'布局与讲义设置'),
+              lectureSwitchRow,
+              pointReading ? null : bookButton(bookMode==='preview'?'查看原文':'恢复排版',()=>setBookMode(bookMode==='preview'?'raw':'preview')),
+              pointReading ? null : bookButton('打开原件',()=>openOriginal(openPath,detail?.data?.page)),pointReading ? null : openNotice?.text,
+              pointReading ? null : bookButton('在资料页定位',()=>{exitFocusReading();onOpenMaterial?.(openPath,detail?.data?.page);}),
+              bookButton('切换明暗',()=>setBookNight(!(bookNight ?? document.body.hasAttribute('data-ds-dark-theme')))),
+              narrowBook ? h(ArtStylePicker,{value:artStyle,onChange:onArtStyleChange,compact:true}) : null)
+              : h(ArtStylePicker, { value: artStyle, onChange: onArtStyleChange, compact: true }),
             // 「更多设置」折叠开关（2026-12-05 第 3 轮）：收起时下面三项用 CSS 藏起来，
             // 竖条首屏只剩「计时 / 翻篇 / 高光索引」三组主次分明的东西。
             h('button',{type:'button',className:'sa-btn sa-rail-more-toggle','aria-expanded':railMoreOpen?'true':'false','aria-controls':'sa-rail-more-body',onClick:()=>setRailMoreOpen(v=>!v)},
@@ -15819,8 +17042,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
                   h('button',{type:'button',className:'sa-btn',onClick:()=>{try{if(navigator?.clipboard?.writeText)navigator.clipboard.writeText(aiExportPreview.text).then(()=>setAiExportNote('已复制到剪贴板')).catch(()=>setAiExportNote('复制失败，请手动选中下方文字'));else setAiExportNote('浏览器不支持复制，请手动选中');}catch(e){setAiExportNote('复制失败，请手动选中');}}},'复制内容'),
                   h('pre',{className:'sa-ai-export-pre'},aiExportPreview.text)) : null
               ) : null),
-            // 左侧栏行内格式面板（2026-11-18 用户定：选中后选项出现在左栏，不再浮气泡被挡）
-            (dockState !== null && dockState !== undefined && dockState.bubble !== null && dockState.bubble !== undefined)
+            // 只显示当前正文的工具，避免切换版本后对旧选区操作。
+            (dockState?.bubble && (!pointReading || dockState.file === pointFile))
               ? h('div',{className:'sa-dock-annotation','data-slot':'annotation-dock'}, dockPanelContent)
               : null,
             h('span',{className:'sa-read-size',role:'group','aria-label':'正文字号'},
@@ -15843,8 +17066,8 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           // 讲义是「点进来的那一份」，先读它；详情卡（标题/掌握度/详解…）跟在后头当背景资料。
           // 点知识点时 detailCard 会被收掉（见 selectForReading），所以这里是「一份内容」而不是两张卡叠着。
           lectureHintCard,
-          detailCard,
-          nodeCard || (detailCard === null && lectureHintCard === null ? h('div', { className: 'sa-card sa-reader-empty' },
+          book ? bookPage : detailCard,
+          book ? null : nodeCard || (detailCard === null && lectureHintCard === null ? h('div', { className: 'sa-card sa-reader-empty' },
             h('h3', null, '选一个知识点开始阅读'),
             h('p', null, '点章名读该章讲义；展开章/节，点知识点名称读它自己的详解、例题和配图。'),
             h('p', { className: 'sa-muted' }, '查看全章关系时，可展开完整导图；点选后自动回到阅读布局。')) : null)));
@@ -15865,7 +17088,9 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         return context;
       };
 
-      return h('div', { className: 'sa-knowledge-page', ref: splitterHostRef },
+      return h('div', { className: 'sa-knowledge-page', ref: splitterHostRef,
+        'data-book': book ? artStyle : undefined, 'data-night': bookNight ?? undefined,
+        'data-point-reader': pointReading ? 'true' : undefined },
         kpToolbar,
         // v2-H 返工（2026-11-23）：专注阅读可见竖向分隔条。挂在 .sa-knowledge-page 直接子级（它是 reader-pane
         // 的父级、专注态 transform:none 且不滚动），所以不会被 reader-pane 的 overflow 裁剪、也不会被其右侧
@@ -15904,7 +17129,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           title: '拖动调整右栏宽度（往左变宽 / 往右变窄）',
           onMouseDown: startBoundaryResize('chat'),
           // 轴从右栏的头顶（宿主顶栏以下）拉到窗口底，跟右栏本身对齐，别跑到顶栏里去
-          style: { left: 'calc(100vw - ' + chatWidth + 'px)', top: focusChatTopPx() },
+          style: { left: 'calc(100vw - ' + chatWidth + 'px)', top: systemFullscreen ? '0px' : focusChatTopPx() },
         }) : null,
         focusReading && !leftRailOpen ? h('button', { type: 'button', className: 'sa-focus-stub', 'data-side': 'left', 'data-sa-stub': 'left', 'aria-label': '显示左栏', title: '显示左栏', onClick: () => toggleLeftRail(true) }, '显示左栏') : null,
         focusReading && !rightChatOpen ? h('button', { type: 'button', className: 'sa-focus-stub', 'data-side': 'right', 'data-sa-stub': 'right', 'aria-label': '显示右栏', title: '显示右栏', onClick: () => toggleRightChat(true) }, '显示右栏') : null,
@@ -15914,13 +17139,16 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           lectureHintCard, detailCard, nodeCard),
         // 右栏（2026-11-23 块 D）：真聊天。fixed 贴右缘，宽度走 --sa-focus-chat，
         // 头顶让出 --sa-focus-chat-top；放在最后渲染，保证它与 .sa-reader-pane 同 z-index 时叠在纸面之上。
-        focusReading && rightChatOpen ? h('aside', {
+        focusReading && (rightChatOpen || book) ? h('aside', {
           className: 'sa-focus-chat',
+          hidden: !rightChatOpen,
           'data-sa-focus-chat': 'true',
           'aria-label': '学习助手（专注阅读右栏）',
-          style: { '--sa-focus-chat': chatWidth + 'px', '--sa-focus-chat-top': focusChatTopPx() },
+          style: { '--sa-focus-chat': chatWidth + 'px', '--sa-focus-chat-top': systemFullscreen ? '0px' : focusChatTopPx() },
         },
           h(FocusChatPanel, {
+            book, bookSection: book ? [pointReading ? readingTrail : focusReadingTitle, currentItem?.name].filter(Boolean).join(' · ') : '',
+            readingQuote: book ? quote : null, consumeQuote: () => setQuote(null),
             onHide: () => toggleRightChat(false),
             buildContext: buildFocusChatContext,
             // 上课（2026-12-03 A 卡）：把「正在学的知识点」与选点数据交给面板，
@@ -16777,6 +18005,12 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
      *   - `onMasteryChanged()`：经聊天改完掌握度后让面板刷新知识网络（可选）。
      */
     function FocusChatPanel(props = {}) {
+      useEffect(() => {
+        if (!props.readingQuote) return;
+        setPane('chat');
+        setDraft(previous => [previous, '「' + props.readingQuote.text + '」\n'].filter(Boolean).join('\n'));
+        props.consumeQuote?.();
+      }, [props.readingQuote]);
       const onHide = typeof props.onHide === 'function' ? props.onHide : () => {};
       const buildContext = typeof props.buildContext === 'function' ? props.buildContext : () => ({ studyMode: true });
       const onMasteryChanged = typeof props.onMasteryChanged === 'function' ? props.onMasteryChanged : null;
@@ -17571,6 +18805,14 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           h('strong', { className: 'sa-focus-chat-title', title: headTitle }, headTitle),
           h('button', {
             type: 'button',
+            className: 'sa-btn sa-focus-chat-hide',
+            'data-sa-hide': 'right',
+            title: '隐藏学习助手',
+            'aria-label': '隐藏学习助手',
+            onClick: () => onHide(),
+          }, '隐藏'),
+          h('button', {
+            type: 'button',
             className: 'sa-fh-chip',
             'data-sa-chip': 'model',
             'aria-haspopup': 'listbox',
@@ -17730,7 +18972,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             : null,
           messages.length === 0 && busy !== true
             ? h('div', { className: 'sa-focus-chat-note' },
-                '把要问的题目、看不懂的段落或课件文字贴进来，我给出解答。对话会存进「会话」，随时切回。')
+                props.book ? '选中正文后点「引用提问」，也可以直接输入问题。' : '把要问的题目、看不懂的段落或课件文字贴进来，我给出解答。对话会存进「会话」，随时切回。')
             : messages.map((item, index) => h('div', {
                 key: `sa-focus-msg-${index}`,
                 className: `sa-focus-chat-msg ${item.role === 'user' ? 'user' : 'assistant'}`,
@@ -17811,11 +19053,18 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           pasteNotice !== ''
             ? h('div', { className: 'sa-focus-chat-note', role: 'status' }, pasteNotice)
             : null,
+          props.book ? h('div',{className:'sa-book-compose-tools'},
+            h('button',{type:'button',className:'sa-btn sm',disabled:busy,onClick:()=>setDraft(prev=>[prev,'请指出「'+props.bookSection+'」的出处，并给出能核对的页码。没有可靠依据时请说明。'].filter(Boolean).join('\n'))},'问本题出处'),
+            h('label',null,'加图片',h('input',{type:'file',accept:'image/png,image/jpeg,image/webp',multiple:true,disabled:busy,
+              onChange:event=>{
+                onPasteImage({clipboardData:{items:event.target.files}});
+                event.target.value='';
+              }}))) : null,
           h('textarea', {
             className: 'sa-input sa-focus-chat-input',
             value: draft,
             rows: 3,
-            placeholder: '粘贴截图或要问的文本…（Enter 发送，Shift+Enter 换行）',
+            placeholder: props.book ? '选择一段正文，点击「引用提问」' : '粘贴截图或要问的文本…（Enter 发送，Shift+Enter 换行）',
             'aria-label': '向学习助手提问',
             disabled: busy,
             onChange: (event) => setDraft(String(event?.target?.value ?? '')),
@@ -18787,6 +20036,28 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       );
     }
 
+    const ART_STYLE_OPTIONS = [
+      { key: 'study', short: 'A', label: '静谧书房' },
+      { key: 'space', short: 'B', compactLabel: '深空', label: '深空研究室' },
+      { key: 'dawn', short: 'C', compactLabel: '晨光', label: '自然晨光' },
+    ];
+    const artStyleForTab = (page) => page === 'today' ? 'space' : page === 'knowledge' ? 'dawn' : 'base';
+    function ArtStylePicker({ value, onChange, compact = false, fullNames = false }) {
+      return h('div', { className: compact ? 'sa-art-switch compact' : 'sa-art-switch', role: 'group', 'aria-label': '艺术风格' },
+        h('span', { className: 'sa-art-switch-label' }, '风格'),
+        h('div', { className: 'sa-art-switch-options' },
+          ...ART_STYLE_OPTIONS.map((option) => h('button', {
+            type: 'button',
+            key: option.key,
+            className: 'sa-btn sm sa-art-switch-option',
+            'aria-label': `${option.short} ${option.label}`,
+            'aria-pressed': value === option.key ? 'true' : 'false',
+            title: `${option.short} · ${option.label}`,
+            onClick: () => { if (typeof onChange === 'function') onChange(option.key); },
+          }, h('span', { className: 'sa-art-option-code' }, option.short),
+            h('span',null,fullNames ? option.label : (option.compactLabel || '书房'))))));
+    }
+
     function MainPanel(props) {
       const openDetail = props?.openDetail;
 
@@ -18809,6 +20080,9 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
 
       // 页签位置也进导航记忆：返回时能连页签一起复原
       const [tab, setTab] = useState(() => navTabMemory);
+      // 页面艺术风格随页面职责设默认值，不写 localStorage。进入沉浸阅读时转为 A，退出回知识点页 C。
+      const [artStyle, setArtStyle] = useState(() => artStyleForTab(navTabMemory));
+      const onReaderModeChange = useCallback((enabled) => setArtStyle(enabled === true ? 'study' : 'dawn'), []);
       // 返回/前进后 +1：资料页与知识点页用它当 key 重挂载，挂载时从模块内存恢复初值
       const [navVersion, setNavVersion] = useState(0);
 
@@ -18824,12 +20098,14 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         navSync(tab);
         navTabMemory = nextTab;
         navPush(navSnapshot(nextTab));
+        setArtStyle(artStyleForTab(nextTab));
         setTab(nextTab);
       }, [tab]);
 
       const goBack = useCallback(() => {
         const entry = navBack();
         if (entry === null) return;
+        setArtStyle(artStyleForTab(entry.tab));
         setTab(entry.tab);
         setNavVersion((value) => value + 1);
       }, []);
@@ -18837,6 +20113,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       const goForward = useCallback(() => {
         const entry = navForward();
         if (entry === null) return;
+        setArtStyle(artStyleForTab(entry.tab));
         setTab(entry.tab);
         setNavVersion((value) => value + 1);
       }, []);
@@ -18932,7 +20209,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
           h('button', { className: 'sa-btn', style: { marginTop: 8 }, onClick: refresh }, TEXT.retry),
         );
       } else if (tab === 'today') {
-        body = h(TodayTab, { docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson: onOpenKnowledge });
+        body = h(TodayTab, { docs, now, refresh, busy, run, setBusy, onOpenKnowledgeReview, onOpenKnowledge, onOpenKnowledgeCoverage, onStartLesson: onOpenKnowledge, navigate: goto });
       } else if (tab === 'schedule') {
         body = h(ScheduleTab, { docs, now, refresh, busy, run, setBusy });
       } else if (tab === 'deadlines') {
@@ -18942,14 +20219,14 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
       } else if (tab === 'materials') {
         body = h(MaterialsTab, { key: `materials-${navVersion}`, docs, refresh, onOpenKnowledge, focus: materialFocus, onFocusConsumed: () => setMaterialFocus(null) });
       } else if (tab === 'knowledge') {
-        body = h(KnowledgeTab, { key: `knowledge-${navVersion}`, docs, refresh, focus: kpFocus, onFocusConsumed: () => setKpFocus(null), onOpenMaterial });
+        body = h(KnowledgeTab, { key: `knowledge-${navVersion}`, docs, refresh, focus: kpFocus, onFocusConsumed: () => setKpFocus(null), onOpenMaterial, artStyle, onArtStyleChange: setArtStyle, onReaderModeChange });
       } else if (tab === 'records') {
         body = h(RecordsTab, { key: `records-${navVersion}`, docs, refresh });
       } else {
         body = h(SettingsTab, { docs, refresh, busy, run, setBusy });
       }
 
-      return h('div', { className: 'sa-root', 'data-sa-panel': true },
+      return h('div', { className: 'sa-root', 'data-sa-panel': true, 'data-sa-page': tab, 'data-sa-art-style': artStyle },
         h(Style),
         h('div', { className: 'sa-head' },
           h('h2', null, TEXT.title),
@@ -18969,6 +20246,9 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
             onClick: goForward,
           }, '前进 →'),
           h('span', { className: 'sa-spacer' }),
+          tab === 'today' || tab === 'knowledge'
+            ? h(ArtStylePicker, { value: artStyle, onChange: setArtStyle })
+            : null,
           data?.problems?.length > 0 ? h(Pill, { level: 'overdue' }, `数据问题 ${data.problems.length}`) : null,
           detailNote !== null ? h('span', { className: 'sa-muted' }, detailNote) : null,
           typeof openDetail === 'function'
@@ -19520,6 +20800,10 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         materialReadingCard: MaterialReadingCard,
         // 今日页（2026-10-22 凌晨）：待复习知识点卡要能单独渲染
         todayTab: TodayTab,
+        // P1 折叠（2026-12-17）：日程页「课程管理」与截止页「录入」折叠区要能单独渲染验证
+        scheduleTab: ScheduleTab,
+        deadlinesTab: DeadlinesTab,
+        sectionFold: SectionFold,
         // 今日日程四分类（2026-11-19 A2 卡）：分类判定、覆盖表、版块组装、失败文案都是纯函数，
         // 测试直接拿它们验「关键词命中 / 兜底 / 覆盖优先 / 旧条目缺省 work」。
         classifyByKeyword,
@@ -19558,6 +20842,7 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         MATERIAL_TEXT_CACHE,
         // 批注渲染计划（2026-10-30 B1）：纯函数，测试直接验 found/fuzzy/lost 三态与偏移刷新
         buildAnnotationRenderPlan,
+        sectionAnnotationPlan,
         // 批注读取（2026-10-30 B1）：按 file 拉取 + 缓存 + 失效
         annotationsFor,
         peekAnnotations,
@@ -19671,6 +20956,11 @@ body[data-ds-dark-theme] .sa-reader-pane figure img{filter:brightness(.8) sepia(
         knowledgeTreeBranchKeys,
         // 大纲树（2026-10-21 深夜批5）：教材目录骨架 + 节点按 section/subsection 挂靠
         buildOutlineTree,
+        buildReadingDirectory,
+        compactReadingBranches,
+        compactBranchPath,
+        pointEditions,
+        pointLecturePreview,
         // 搜索命中高亮（2026-10-22 深夜）：树/列表共用同一套切法
         splitByQuery,
         // 思维导图（2026-10-23 夜，A 块）：布局纯函数 + 掌握度的符号/颜色编码

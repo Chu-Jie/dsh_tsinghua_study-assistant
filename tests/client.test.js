@@ -239,6 +239,71 @@ function statefulClient(options = {}) {
  useRef(v){const i=cursor++;if(!cells[i])cells[i]={current:v};return cells[i];},useCallback(fn){cursor++;return fn;}};
  const loaded=loadClient({...options,react});return {...loaded,begin(){cursor=0;},flat(tree){const out=[];function walk(n){if(Array.isArray(n))return n.forEach(walk);if(!n||typeof n!=='object')return;out.push(n);(n.children||[]).forEach(walk);}walk(tree);return out;}};
 }
+/**
+ * 会跑 useEffect 的 stateful 探针（2026-12-17 P1 起）。
+ *
+ * `statefulClient` 只让 useState 有记忆、useEffect 是空实现；今日页的「今日要闻」要靠
+ * effect 去拉 `/news`，折叠开关也要在重渲染后仍是新状态，所以这里补一个最小 effect 队列：
+ *   probe.begin()  → 清游标、清队列
+ *   render(...)    → 渲染（副作用只入队，不执行）
+ *   await probe.flush() → 依次执行排队的 effect（异步的会 await）
+ *   render(...)    → 用更新后的 state 再渲染一次，断言新树
+ */
+function p1EffectClient(options = {}) {
+  const cells = [];
+  let cursor = 0;
+  let effects = [];
+  const base = createFakeReact();
+  const react = {
+    ...base,
+    useState(initial) {
+      const i = cursor++;
+      if (!cells[i]) cells[i] = { value: typeof initial === 'function' ? initial() : initial };
+      return [cells[i].value, (v) => { cells[i].value = typeof v === 'function' ? v(cells[i].value) : v; }];
+    },
+    useEffect(fn) {
+      const i = cursor++;
+      effects[i] = fn;
+    },
+    useRef(value) {
+      const i = cursor++;
+      if (!cells[i]) cells[i] = { current: value };
+      return cells[i];
+    },
+    useCallback(fn) {
+      cursor++;
+      return fn;
+    },
+  };
+  const loaded = loadClient({ ...options, react });
+  return {
+    ...loaded,
+    begin() { cursor = 0; effects = []; },
+    async flush() {
+      const pending = effects.filter((fn) => typeof fn === 'function');
+      effects = [];
+      for (const fn of pending) {
+        const result = fn();
+        if (result && typeof result.then === 'function') await result;
+      }
+      // 组件里的 effect 多是「fetch().then(...)」的链：函数本身返回 cleanup，不是 promise，
+      // 所以要额外把几轮微任务/宏任务放干净，异步 setState 才落进 cells。
+      for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    },
+    flat(tree) {
+      const out = [];
+      const walk = (n) => {
+        if (Array.isArray(n)) return n.forEach(walk);
+        if (!n || typeof n !== 'object') return;
+        out.push(n);
+        (n.children || []).forEach(walk);
+      };
+      walk(tree);
+      return out;
+    },
+  };
+}
+
 function renderFullKnowledge(docs,view,memory={}) {
  const probe=statefulClient(),lib=probe.half.DESCRIPTORS.internals;lib.readKnowledgeUi(memory);probe.begin();const tree=lib.knowledgeTab({docs,initialView:view});
  const button=probe.flat(tree).find(n=>n.type==='button'&&(n.children.includes('展开完整导图')||n.children.includes('展开完整目录')));
@@ -787,8 +852,19 @@ test('样式表按 DSH 3 约定声明归属，被模块系统回收后能自愈�
     }
   };
 
+  // 模拟宿主热更新时保留旧模块的同名样式表。
+  const old = doc.createElement('style');
+  old.setAttribute('data-plugin', 'dsh-study-assistant');
+  old.setAttribute('data-plugin-css', 'dsh-study-assistant/Style');
+  old.textContent = '.sa-book-toc small{display:block}';
+  doc.head.appendChild(old);
   renderAll();
   assert.equal(injectedStyles.length, 1, '首次渲染应当只注入一张样式表');
+  assert.equal(injectedStyles[0], old, '复用宿主登记的节点');
+  assert.match(old.textContent, /\.sa-point-group button/);
+  old.textContent = '/* stale */';
+  renderAll();
+  assert.match(old.textContent, /\.sa-point-picker/);
   const style = injectedStyles[0];
 
   // DSH 3 的 dsh-client-modules.materialize() → claimStyles(id) 会把文档里
@@ -1541,7 +1617,7 @@ test('client.js：知识点页签切走再回来，展开/搜索/选中都还在
 });
 
 
-test('client.js：点知识点看到预生成的详解（含例题与来历），没分析过就明说「未分析」', { skip: isPhase1 ? '第 1 阶段空骨架，无资料页' : false }, () => {
+test('client.js：点知识点看到预生成的详解与例题，来源由助手按需查询', { skip: isPhase1 ? '第 1 阶段空骨架，无资料页' : false }, () => {
   const { half } = loadClient();
   const internals = half.DESCRIPTORS.internals;
   const { renderToStaticMarkup } = createFakeServer();
@@ -1611,9 +1687,12 @@ test('client.js：点知识点看到预生成的详解（含例题与来历）�
     },
     children: [],
   });
-  for (const piece of ['先讲人话。', '再上符号', '打个比方：', '易错', '✗ 忘了先排序就二分', '例题', '答：', '套路：', '来历', '第 62 页', '看原文页', '核心', '去重']) {
+  for (const piece of ['先讲人话。', '再上符号', '打个比方：', '易错', '✗ 忘了先排序就二分', '例题', '答：', '套路：', '核心', '去重']) {
     assert.ok(analyzed.includes(piece), `详解卡应包含「${piece}」`);
   }
+  assert.ok(!analyzed.includes('来历'), '来源不在详解卡重复展示');
+  assert.ok(!analyzed.includes('数据结构/教材/数据结构教材.pdf'), '隐藏来源路径');
+  assert.ok(!analyzed.includes('看原文页'), '由助手按需查询来源，不显示无用入口');
   assert.ok(!analyzed.includes('未分析'), '有分析产物时不该再显示未分析');
   // 覆盖标记（2026-10-24 傍晚）：写过详解的点在列表/树里直接标出来，不用逐个点开看
   assert.ok(analyzed.includes('有详解'), '写过详解的节点行上要标「有详解」');
@@ -2416,7 +2495,9 @@ test('client.js：今日页显示待复习知识点，点「去复习」跳到�
     type: internals.todayTab,
     props: { docs: { ...docs, knowledgeNetwork: { nodes: [] } }, now, refresh: () => {} },
   });
-  assert.ok(emptyHtml.includes('没有到期的知识点'), '空态要解释规则');
+  // 2026-12-17 P1：待复习块默认收起，空态文案在折叠体里——静态 HTML 只看得到入口。
+  assert.ok(emptyHtml.includes('待复习知识点'), '没有到期节点时入口仍在（不能整块消失）');
+  assert.ok(fs.readFileSync(CLIENT_FILE, 'utf8').includes('没有到期的知识点'), '空态要解释规则（折叠体里的文案）');
 
   // 联动的落点：点「去复习」= kpFocus {filter:'due'}，知识点页的 focus 分支要认这个键
   const source = fs.readFileSync(CLIENT_FILE, 'utf8');
@@ -3497,9 +3578,192 @@ test('focus reading: entry, exit and close retain the same selected content',()=
  let f=render();const page={scrollTop:240,scrollLeft:0,getBoundingClientRect:()=>({top:0})};
  f.find(n=>n.props?.className==='sa-reader-pane').props.ref.current={closest:()=>page,getBoundingClientRect:()=>({top:-120})};
  f.find(n=>n.type==='button'&&text(n)==='进入学习模式').props.onClick({currentTarget:{}});f=render();assert.equal(f.find(n=>n.props?.className==='sa-reader-pane').props['data-focus-reader'],'true');
- assert.ok(f.some(n=>n.type==='h3'&&text(n)==='Focus point'));
- f.find(n=>n.type==='button'&&text(n)==='退出学习模式').props.onClick();f=render();assert.equal(f.find(n=>n.props?.className==='sa-reader-pane').props['data-focus-reader'],'false');
+ assert.equal(f.find(n=>n.props?.className==='sa-knowledge-page').props['data-point-reader'],'true');
+ assert.equal(f.filter(n=>n.props?.className==='sa-book-page').length,1);
+ assert.equal(f.filter(n=>n.props?.id==='sa-kp-detail').length,1);
+ assert.ok(f.some(n=>n.type==='h1'&&text(n)==='Focus point'));
+ assert.ok(f.some(n=>n.props?.['aria-label']==='本课知识点'));
+ f.find(n=>n.type==='button'&&text(n)==='返回目录').props.onClick();f=render();assert.equal(f.find(n=>n.props?.className==='sa-reader-pane').props['data-focus-reader'],'false');
+ assert.ok(!f.some(n=>n.props?.className==='sa-book-page'));
  assert.equal(page.scrollTop,240);assert.ok(f.some(n=>n.props?.id==='sa-kp-detail'));
+});
+
+test('知识点阅读按教材连续翻页，课件先后、提高与应用只在同小节内排序', () => {
+  const { buildReadingDirectory, buildOutlineTree, compactReadingBranches, compactBranchPath } = loadClient().half.DESCRIPTORS.internals;
+  const outline = { courses: [{ courseId: 'a', chapters: [
+    { no: 1, title: '起步', sections: [{ no: '1.2', title: '基础', subs: [
+      { no: '1.2.1', title: '模型' }, { no: '1.2.2', title: '推论' },
+    ] }, { no: '1.10', title: '扩展' }] },
+    { no: 2, title: '后续', sections: [{ no: '2.1', title: '综合' }] },
+  ] }] };
+  const node = (id, section = '1.2', subsection = '1.2.1') => ({
+    id, name: id, courseId: 'a', chapter: '第' + (section[0] || '1') + '章', section, subsection,
+  });
+  const nodes = [
+    node('计算'), node('综合', '2.1', ''), node('缺节', '', ''), node('提高'), node('下一节', '1.10', ''),
+    node('后讲'), node('推论', '1.2', '1.2.2'), node('先讲'), node('节概览', '1.2', ''),
+    node('错节', '1.9', ''), { ...node('另一门课'), courseId: 'b' },
+  ];
+  const original = JSON.stringify(nodes);
+  const mapping = { points: {
+    '计算': { pointKind: '计算', pptSources: [{file:'L01.pdf',slide:1}] },
+    '后讲': { pptSources: [{file:'L10.pdf',slide:1}] },
+    '先讲': { pptSources: [{file:'L10.pdf',slide:2},{file:'L02.pdf',slide:10}] },
+  } };
+  const dir = buildReadingDirectory('a', nodes, outline, mapping, { '提高': { level:'提高' } });
+  const ids = list => Array.from(list, n => n.id);
+  assert.deepEqual(ids(dir.main), ['节概览','先讲','后讲','提高','计算','推论','下一节','综合']);
+  assert.deepEqual(ids(dir.extras), ['缺节','错节']);
+  assert.equal(dir.byId.get('提高').serial,4);
+  assert.equal(dir.byId.get('缺节').serial,9);
+  assert.equal(dir.byId.get('缺节').total,10);
+  const filtered = nodes.filter(n=>['错节','计算','提高','后讲'].includes(n.id));
+  const branches = compactReadingBranches(buildOutlineTree(outline,filtered),dir);
+  const trail = compactBranchPath(branches,'node:提高');
+  assert.deepEqual(Array.from(trail,r=>r.kind),['chapter','section','sub']);
+  assert.deepEqual(Array.from(trail.at(-1).children,r=>dir.byId.get(r.node.id).serial),[3,4,5]);
+  assert.equal(branches.at(-1).label, '未归节');
+  assert.equal(branches.at(-1).children[0].node.id, '错节');
+  assert.equal(dir.contents.at(-1).label, '未归节');
+  assert.equal(dir.byId.get('提高').group.label, '1.2.1 模型');
+  assert.equal(dir.byId.get('提高').group.start, 1);
+  for (const chapter of dir.contents) for (const section of chapter.sections) {
+    for (const group of section.groups) group.nodes.forEach((n,i) => {
+      const pos = dir.byId.get(n.id);
+      assert.equal(pos.index, group.start + i);
+      assert.equal(pos.list[pos.index], n);
+    });
+  }
+  assert.equal(JSON.stringify(nodes), original);
+  const fallback = buildReadingDirectory('a', [node('十','1.10',''),node('二','1.2','')]);
+  assert.deepEqual(ids(fallback.main), ['二','十']);
+});
+
+test('知识点讲义按课程、节和节点精确匹配，正文头部校验失败时可回退', () => {
+  const { pointEditions, pointLecturePreview } = loadClient().half.DESCRIPTORS.internals;
+  const node = { id: 'p1', name: '示例', courseId: 'demo', section: '2.1' };
+  const make = (version, id = 'p1') => {
+    const path = 'demo/' + id + '-' + version + '.md';
+    return {path, courseId: 'demo', text:{outFile:path}, pointLecture:{nodeId:id,section:'2.1',version}};
+  };
+  const a = make('A'), b = make('B');
+  const files = [b, make('A','p10'), {...a,courseId:'other'}, {...a,text:{outFile:'wrong.md'}}, a];
+  assert.deepEqual(Array.from(pointEditions({files},node)), [a,b]);
+  assert.equal(pointEditions({files},{...node,section:'2.2'}).length,0);
+  assert.deepEqual(Array.from(pointEditions({files:[...files,a]},node)), [b]);
+  const source = '> 点级讲义 风格 A ｜ 节点 p1 ｜ 示例\n\n# 示例\n\n## 小节\n\n正文含 \\(x^2\\) 和一个例子。';
+  const preview = pointLecturePreview(source,a);
+  assert.ok(preview.some(n=>n.props?.['data-point-heading'] === 1));
+  assert.ok(!JSON.stringify(preview).includes('点级讲义 风格'));
+  assert.equal(pointLecturePreview(source,b),null);
+  assert.equal(pointLecturePreview(source.replace('p1','p10'),a),null);
+  assert.equal(pointLecturePreview('',a),null);
+});
+
+test('阅读页优先图文详解，其次严谨版，只有速查时先读原详解，翻页重置版本', async () => {
+  const probe = statefulClient({ fetch: async url => {
+    const file = new URL(url, 'https://example.test').searchParams.get('path');
+    const [id, version] = file.split('-');
+    return { json: async () => ({ok:true,text: '> 节点 '+id+' ｜ 风格 '+version+'\n\n# 讲义\n\n正文'}) };
+  }});
+  const lib = probe.half.DESCRIPTORS.internals;
+  const nodes = ['a', 'b','c'].map(id => ({id, name:id, courseId:'demo', chapter:'第1章', section:'1.1'}));
+  const files = ['a-B','b-B','b-A','c-A'].map(path => {
+    const [nodeId,version] = path.split('-');
+    return {path,courseId:'demo',text:{outFile:path},pointLecture:{nodeId,version,section:'1.1'}};
+  });
+  for (const row of files) await lib.materialTextCached(row.path);
+  const docs = { courses:{courses:[{id:'demo',name:'示例'}]}, knowledgeNetwork:{nodes},
+    knowledgeAnalysis:{courses:[{courseId:'demo',points:nodes.map(n=>({id:n.id,explain:'原详解',
+      figures:n.id==='c'?[{path:'demo.png'}]:[]}))}]},
+    materials:{files} };
+  lib.readKnowledgeUi({ selected:'a', treeCourseId:'demo' });
+  function render() { probe.begin(); return probe.flat(lib.knowledgeTab({docs})); }
+  let tree = render();
+  const click = label => {
+    tree.find(n=>n.type==='button' && n.children.includes(label)).props.onClick({});
+    tree = render();
+  };
+  const active = file => assert.equal(tree.find(n=>n.props?.file && n.props?.dockPanel)?.props.file, file);
+  const page = { scrollTop:0, scrollLeft:0, getBoundingClientRect:()=>({top:0}) };
+  tree.find(n=>n.props?.className==='sa-reader-pane').props.ref.current = {closest:()=>page,getBoundingClientRect:()=>({top:0})};
+  click('进入学习模式'); active('kp:a');
+  click('速查讲义'); active('a-B');
+  click('下一知识点'); active('b-A');
+  click('下一知识点'); active('kp:c');
+  assert.ok(tree.some(n=>n.type==='button' && n.children.includes('图文详解与批注') && n.props['aria-pressed']));
+  click('严谨讲义'); active('c-A');
+  click('上一知识点'); active('b-A');
+  click('下一知识点'); active('kp:c');
+  click('上一知识点'); active('b-A');
+  click('原详解与批注'); active('kp:b');
+  click('上一知识点'); active('kp:a');
+});
+
+test('点级讲义按标题、代码块、含竖线的表格和公式排版', () => {
+  const lib = loadClient().half.DESCRIPTORS.internals;
+  const body = ['> 节点 p ｜ 风格 B', '', '# 13.1 电势能 W=qφ · 速查卡', '',
+    '```cpp', 'if (left || right) {', '  x++;', '}', '```', '',
+    '| A | B |', '| --- | --- |', '| `a\\|\\|b` | $|S|$ |', '',
+    '代入 \\(x^2$。上界为 \\(O(f(n))"'].join('\n');
+  const nodes = lib.pointLecturePreview(body, {pointLecture:{nodeId:'p',version:'B'}});
+  const flat = flattenElements(nodes);
+  assert.equal(nodes[0].props['data-point-heading'],1);
+  assert.equal(nodes.filter(n=>n.type==='pre').length,1);
+  assert.equal(flat.filter(n=>n.type==='td').length,2);
+  const text = n => typeof n==='string' ? n : (n?.children||[]).map(text).join('');
+  const output = nodes.map(text).join('');
+  assert.ok(output.includes('a||b'));
+  assert.ok(output.includes('  x++;'));
+  assert.ok(!output.includes('\\('));
+});
+
+test('知识点阅读：无讲义也使用三种书页主题，保留批注锚点、关联练习和目录翻页', () => {
+  const probe = statefulClient(), lib = probe.half.DESCRIPTORS.internals;
+  const nodes = ['示例一', '示例二'].map((name, i) => ({
+    id: 'p' + i, name, courseId: 'a', chapter: '第1章 示例', section: '1.1',
+    evidence: i ? [] : [{ type: 'question', id: 'q' }],
+  }));
+  const docs = {
+    courses: { courses: [{ id: 'a', name: '示例课' }] },
+    knowledgeNetwork: { nodes },
+    questions: { questions: [{ id: 'q', no: '1', prompt: '示例练习' }] },
+    knowledgeAnalysis: { courses: [{ courseId: 'a', points: [
+      { id: 'p0', keywords: ['关键词'], explain: '# 示例一\n\n## 小节\n\n保留这段原文。' },
+    ] }] },
+  };
+  lib.readKnowledgeUi({ selected: 'p0', treeCourseId: 'a' });
+  const render = (artStyle = 'study') => {
+    probe.begin();
+    return probe.flat(lib.knowledgeTab({ docs, artStyle }));
+  };
+  const text = n => (n.children || []).filter(x => typeof x === 'string').join('');
+  let tree = render();
+  const original = tree.find(n => n.props?.file === 'kp:p0').props.text;
+  assert.match(original, /保留这段原文/);
+  assert.ok(!tree.some(n => n.props?.['data-book']));
+  const page = { scrollTop: 0, scrollLeft: 0, getBoundingClientRect: () => ({ top: 0 }) };
+  tree.find(n => n.props?.className === 'sa-reader-pane').props.ref.current = {
+    closest: () => page, getBoundingClientRect: () => ({ top: 0 }),
+  };
+  tree.find(n => n.type === 'button' && text(n) === '进入学习模式').props.onClick({});
+  for (const theme of ['study', 'space', 'dawn']) {
+    tree = render(theme);
+    assert.equal(tree.find(n => n.props?.['data-point-reader']).props['data-book'], theme);
+    const sheet = probe.flat(tree.find(n => n.props?.className === 'sa-book-sheet'));
+    assert.equal(sheet.find(n => n.props?.file === 'kp:p0').props.text, original);
+    assert.ok(!sheet.some(n => n.type === 'h1'), '原文自带标题时不另加标题');
+    assert.equal(sheet.filter(n => n.type === 'details' && !n.props?.open).length, 2);
+    assert.ok(sheet.some(n => n.props?.className === 'sa-kp-related'));
+    assert.ok(sheet.some(n => n.props?.className === 'sa-point-controls'));
+  }
+  const toc = tree.find(n => n.props?.className === 'sa-book-toc');
+  probe.flat(toc).find(n => n.props?.title === '示例二').props.onClick();
+  tree = render();
+  assert.ok(tree.some(n => n.type === 'h1' && text(n) === '示例二'));
+  assert.ok(!tree.some(n => n.props?.file === 'kp:p0'));
+  tree.find(n => n.type === 'button' && text(n) === '上一知识点').props.onClick();
+  assert.equal(render().find(n => n.props?.file === 'kp:p0').props.text, original);
 });
 
 test('学习模式（2026-11-17 C1）：进入后打 data-study-mode，顶部三功能位空壳就位，退出后摘掉',()=>{
@@ -4274,7 +4538,7 @@ test('左栏整合（2026-11-18）：dockPanel 模式不渲染浮动气泡、把
   // 以及不 dockPanel 时浮动气泡照旧（资料页不受影响）。真正的运行时行为由用户在 DSH 里验收。
   const source = fs.readFileSync(CLIENT_FILE, 'utf8');
   // 1) 签名带 dockPanel / onDockChange
-  assert.match(source, /function AnnotationLayer\(\{ file = '', text = '', mode = 'preview', nodes = null, onNotesChange = null, dockPanel = false, onDockChange = null \}/, 'AnnotationLayer 要接 dockPanel/onDockChange');
+  assert.match(source, /function AnnotationLayer\(\{ file = '', text = '', mode = 'preview', nodes = null, onNotesChange = null, dockPanel = false, onDockChange = null, section = null \}/, 'AnnotationLayer 要接 dockPanel/onDockChange 以及分节范围');
   // 2) dockPanel 时不画浮动气泡
   assert.match(source, /dockPanel \? null : renderBubble\(\)/, 'dockPanel 模式不得渲染浮动气泡');
   // 3) 上报 effect 把状态+完整动作清单回传
@@ -4517,7 +4781,7 @@ test('批注交互（F2）：正文内联标记按渲染偏移切段，插入段
   assert.equal(block.children.join(''), '我补一句');
   assert.equal(block.props['data-annotation-id'], 'i1');
   assert.equal(inserted[0].children.join(''), 'ABCDEFG', 'insert 不改原文');
-  // 叠区只留前一段，避免嵌套 mark
+  // 交集只画一次，保留后一个标记超出交集的正文。
   const overlap = lib.annotationMarkedNodes(nodes, [
     { id: 'a', type: 'note', state: 'found', content: 'a', start: 1, end: 4 },
     { id: 'b', type: 'note', state: 'found', content: 'b', start: 2, end: 5 },
@@ -4525,7 +4789,20 @@ test('批注交互（F2）：正文内联标记按渲染偏移切段，插入段
   const marks = [];
   const walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n && typeof n === 'object') { if (n.type === 'mark') marks.push(n); (n.children || []).forEach(walk); } };
   walk(overlap);
-  assert.equal(marks.length, 1, '重叠的标记只画前一段');
+  assert.equal(marks.length, 2);
+  assert.equal(marks[0].children.join(''), 'BCD');
+  assert.equal(marks[1].children.join(''), 'E');
+  const clicks = [];
+  const parts = lib.annotationMarkedNodes(['甲',{type:'strong', children:['乙']},'丙'],
+    [{id:'same', type:'highlight', state:'found', start:0, end:3}],
+    {onMarkClick: m => clicks.push(m.id)});
+  marks.length = 0;
+  walk(parts);
+  assert.equal(marks.length,3);
+  const countButtons = n => Number(n.type === 'button') + (n.children || []).reduce((sum,k) => sum + countButtons(k),0);
+  assert.equal(countButtons({children:parts}),1);
+  marks.forEach(m => m.props.onClick({}));
+  assert.equal(clicks.join(','),'same,same,same');
 });
 
 test('批注交互（F2）：选区快照拿不到 DOM 时不编造偏移', () => {
@@ -4790,6 +5067,87 @@ test('E1 Step4：marks 徽标 + AI 材料导出区（范围/两格式/失败退�
   assert.equal(lib.aiExportText('md', { markdown: '# 材料' }), '# 材料');
   assert.equal(lib.aiExportText('md', {}), '');
   assert.equal(lib.aiExportText('json', { notes: [{ id: 1 }] }), JSON.stringify([{ id: 1 }], null, 2));
+});
+
+test('高亮从普通工具条写入临时批注库，跨粗体和段落的选区重新读取后仍能着色', async t => {
+  const { createStore } = await import('../lib/store.js');
+  const { createApiHandler, API_PREFIX, REQUEST_HEADER } = await import('../lib/api.js');
+  const { Readable } = await import('node:stream');
+  const { makeTempDir, removeTempDir } = await import('./_tmpdir.js');
+  const root = await makeTempDir('study-reader-highlight-');
+  t.after(()=>removeTempDir(root));
+  const dataDir = path.join(root,'data');
+  const store = createStore(dataDir);
+  await store.init();
+  const file = 'example.md';
+  const body = '# 示例\n\n从**第一步**开始。\n\n接着练习。';
+  fs.writeFileSync(path.join(root,file),body);
+  const materials = await store.readDocument('materials');
+  const indexed = await store.writeDocument('materials',{...materials.doc,
+    files:[{path:file,kind:'material',textLayer:true,text:{outFile:file}}]});
+  assert.ok(indexed.ok);
+  const handler = createApiHandler({store,dataDir,workspaceRoot:root});
+  const fetch = async (url,options={}) => {
+    const req = Readable.from(options.body ? [Buffer.from(options.body)] : []);
+    req.url=url; req.method=options.method||'GET';
+    req.headers={'content-type':'application/json',[REQUEST_HEADER]:'1'};
+    let status, value;
+    await handler(req,{writeHead(n){status=n;},end(raw){value=JSON.parse(String(raw));}});
+    return {status,json:async()=>value};
+  };
+  const probe=statefulClient({fetch}), lib=probe.half.DESCRIPTORS.internals;
+  const quote='从第一步开始。接着练习';
+  probe.window.getSelection=()=>({toString:()=>quote});
+  const render=()=>{probe.begin();return probe.flat(lib.annotationLayer({file,text:body}));};
+  let tree=render();
+  const entry=tree.find(n=>n.props?.className==='sa-btn sa-annotation-entry' && n.props['data-type']==='highlight');
+  let protectedSelection=false;
+  entry.props.onMouseDown({preventDefault(){protectedSelection=true;}});
+  assert.ok(protectedSelection);
+  await entry.props.onClick();
+  tree=render();
+  const highlighted=tree.filter(n=>n.type==='mark');
+  assert.equal(highlighted.map(n=>n.children.join('')).join(''),quote);
+  assert.ok(highlighted.every(n=>n.props.style.backgroundColor));
+  const reopened = createStore(dataDir);
+  const notes=(await reopened.readDocument('annotations')).doc.notes;
+  assert.equal(notes.length,1);
+  assert.equal(notes[0].file,file);
+  assert.equal(notes[0].anchor.quote,'从**第一步**开始。\n\n接着练习');
+  const plan=lib.buildAnnotationRenderPlan(notes,body);
+  const visible='示例'+quote+'。';
+  const marks=lib.annotationMarkOffsets(body,visible,plan);
+  assert.equal(visible.slice(marks[0].start,marks[0].end),quote);
+  assert.equal(fs.readFileSync(path.join(root,file),'utf8'),body);
+  const res=await fetch(API_PREFIX+'/annotations?file='+encodeURIComponent(file));
+  assert.equal((await res.json()).notes.length,1);
+});
+
+test('章讲义高亮提交整章偏移，同一句话只在选中的小节回显', () => {
+  const {window,half} = loadClient();
+  const {splitLectureSections,annotationSelectionSnapshot,sectionAnnotationPlan} = half.DESCRIPTORS.internals;
+  const source = '\r\n## 第一节\r\n共同定义。\r\n## 第二节\r\n共同定义。';
+  const [first,second] = splitLectureSections(source);
+  window.getSelection = () => ({toString:()=> '共同定义'});
+  const {anchor} = annotationSelectionSnapshot(null,second.body,second.body,{source,start:second.start});
+  assert.equal(anchor.start,source.lastIndexOf('共同定义'));
+  assert.equal(source.slice(anchor.start,anchor.end),'共同定义');
+  const plan = part => sectionAnnotationPlan([{id:'demo',type:'highlight',anchor}],part.body,{source,start:part.start});
+  assert.equal(plan(first).length,0);
+  assert.equal(plan(second)[0].start,second.body.indexOf('共同定义'));
+});
+
+test('整段高亮保留行内公式和加粗的原文位置，回显时允许排版增加空格', () => {
+  const {resolveSelectionAnchor,annotationMarkOffsets} = loadClient().half.DESCRIPTORS.internals;
+  const body = '示例 \\(x_i\\)，**另一项 \\(y_i\\) 也一样**。';
+  const rendered = '示例  xi，另一项 yi 也一样。';
+  const {anchor,quote} = resolveSelectionAnchor(body,rendered,rendered,0);
+  assert.equal(quote,body);
+  assert.equal(anchor.state,'found');
+  const marks = annotationMarkOffsets(body,rendered,[{...anchor,quote,id:'demo',type:'highlight'}]);
+  assert.equal(marks.length,1);
+  assert.equal(marks[0].start,0);
+  assert.equal(marks[0].end,rendered.length);
 });
 
 test('E1 bug 修：跨段落选区（quote 带 \\n）能折平锚定，选中可编辑、整段可高亮', () => {
@@ -5951,4 +6309,213 @@ test('P0 视觉层级与控件系统：令牌 / 变体类 / 焦点 / 动效 / �
     /\.sa-tab\{[^}]*font-size:14px/.test(cssNoComments), false, '普通 UI 不得再写裸字号 px');
   assert.ok(cssRule('.sa-card h3').includes('font-size:var(--sa-fs-t4)'), '卡片标题 19→t4(20)');
   assert.ok(cssRule('.sa-head h2').includes('font-size:var(--sa-fs-t5)'), '页头标题 22→t5(24)');
+});
+
+/** 把函数组件按调用顺序展开成纯元素树（沿用 statefulClient 的 state cells，可点按钮后再渲染）。 */
+function expandComponents(node) {
+  if (node === null || node === undefined || node === false) return node;
+  if (typeof node === 'string' || typeof node === 'number') return node;
+  if (Array.isArray(node)) return node.map(expandComponents);
+  if (typeof node === 'object' && typeof node.type === 'function') {
+    const prototype = node.type.prototype;
+    if (prototype !== undefined && typeof prototype.render === 'function') return node;
+    return expandComponents(node.type({ ...node.props, children: node.children }));
+  }
+  if (typeof node === 'object') {
+    return { ...node, children: (node.children ?? []).map(expandComponents) };
+  }
+  return node;
+}
+/** 展开后的元素树取纯文本（含字符串叶子）。 */
+function treeText(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(treeText).join('');
+  if (node && typeof node === 'object') return (node.children ?? []).map(treeText).join('');
+  return '';
+}
+
+test('P1 折叠 A：今日页三块默认收起成带数量的入口，点开月历再点回去，条目数与折叠前一致', async () => {
+  const now = new Date(2026, 10, 26, 10, 0, 0);
+  const old = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000).toISOString();
+  const board = {
+    days: 7, shown: 1, todayCount: 1, fetchedClock: '09:12', total: 1,
+    items: [{ id: 'n1', title: '要闻标题甲', url: 'https://example.test/a', source: '清华新闻', publishedAt: '2026-12-17', excerpt: '摘要' }],
+  };
+  const calls = [];
+  const probe = p1EffectClient({
+    fetch: async (url) => {
+      calls.push(String(url));
+      if (String(url).includes('/news')) return { ok: true, status: 200, json: async () => ({ ok: true, days: 7, items: board.items, board }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  const lib = probe.half.DESCRIPTORS.internals;
+  const docs = {
+    term: { currentId: 't1', terms: [{ id: 't1', name: '2026 秋', startDate: '2026-09-14', weeks: 16 }] },
+    courses: { courses: [{ id: 'c_dg', name: '数电' }] },
+    tasks: { tasks: [{ id: 't1', title: '交作业', due: '2026-11-26 23:59', courseId: 'c_dg' }] },
+    schedule: { entries: [{ id: 'e1', title: '看数电知识点', date: '2026-11-26', time: '09:00', category: 'study' }] },
+    grades: { grades: [] },
+    knowledgeNetwork: { nodes: [
+      { id: 'k1', name: '卡诺图', courseId: 'c_dg', chapter: '第 1 章', mastery: 1, marked: true, reviewedAt: old, createdAt: old },
+      { id: 'k2', name: '逻辑代数', courseId: 'c_dg', chapter: '第 1 章', mastery: 3, marked: false, reviewedAt: old, createdAt: old },
+    ] },
+  };
+  const props = { docs, now, refresh: () => {}, busy: false, run: async (fn) => fn(), setBusy: () => {}, onOpenKnowledgeReview: () => {} };
+  const renderTree = () => { probe.begin(); return expandComponents(lib.todayTab(props)); };
+  let tree = renderTree();
+  await probe.flush();
+  tree = renderTree();
+  let flat = probe.flat(tree);
+
+  // 1) 默认收起：三个入口都是带 aria-expanded="false" 的真 <button>，区块内容一个都不渲染
+  const foldButtons = () => probe.flat(tree).filter((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  let heads = foldButtons();
+  assert.equal(heads.length, 3, '今日页要有三个折叠入口（本月日程 / 今日要闻 / 待复习知识点）');
+  assert.ok(heads.every((n) => n.props['aria-expanded'] === 'false'), '三个入口默认都收起');
+  const calHead = heads.find((n) => treeText(n).includes('本月日程'));
+  const newsHead = heads.find((n) => treeText(n).includes('今日要闻'));
+  const dueHead = heads.find((n) => treeText(n).includes('待复习知识点'));
+  assert.ok(calHead && newsHead && dueHead, '三个入口各有区块名');
+  assert.ok(treeText(calHead).includes('2 条安排') && treeText(calHead).includes('2026'), `月历入口要写清月份与条数（1 条日程 + 1 个当天 DDL = 2）：${treeText(calHead)}`);
+  assert.ok(treeText(newsHead).includes('最近 7 天 1 条') && treeText(newsHead).includes('09:12') && treeText(newsHead).includes('今天 1'),
+    `要闻入口要写清条数与抓取时间：${treeText(newsHead)}`);
+  assert.ok(treeText(dueHead).includes('待复习知识点 · 1 个'), `待复习入口要写清个数：${treeText(dueHead)}`);
+  assert.equal(probe.flat(tree).filter((n) => n.props?.className === 'sa-cal-grid').length, 0, '月历网格默认不渲染');
+  assert.equal(probe.flat(tree).filter((n) => n.props?.className === 'sa-fold-body').length, 0, '三个折叠体默认都不渲染');
+  assert.ok(!treeText(tree).includes('要闻标题甲'), '要闻条目默认不渲染');
+  const callsBeforeToggle = calls.length;
+
+  // 2) 点「本月日程」→ 月历网格出现，当天条目数 = 入口条数；再点 → 消失
+  calHead.props.onClick();
+  tree = renderTree();
+  let grids = probe.flat(tree).filter((n) => n.props?.className === 'sa-cal-grid');
+  assert.equal(grids.length, 1, '点开后要出现月历网格');
+  const cells = probe.flat(grids[0]).filter((n) => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('sa-cal-cell'));
+  const dayCell = cells.find((n) => n.props?.title?.startsWith('2026-11-26'));
+  assert.ok(dayCell && dayCell.props.title === '2026-11-26：2 条安排', `点开后的条目数要与收起行一致：${dayCell?.props?.title}`);
+  heads = foldButtons();
+  heads.find((n) => treeText(n).includes('本月日程')).props.onClick();
+  tree = renderTree();
+  assert.equal(probe.flat(tree).filter((n) => n.props?.className === 'sa-cal-grid').length, 0, '再点一次要收起');
+
+  // 3) 点「今日要闻」→ 条目出现；再点 → 消失
+  heads = foldButtons();
+  heads.find((n) => treeText(n).includes('今日要闻')).props.onClick();
+  tree = renderTree();
+  assert.ok(treeText(tree).includes('要闻标题甲'), '点开后要出现要闻条目');
+  heads = foldButtons();
+  heads.find((n) => treeText(n).includes('今日要闻')).props.onClick();
+  tree = renderTree();
+  assert.ok(!treeText(tree).includes('要闻标题甲'), '再点一次要收起');
+
+  // 4) 点「待复习知识点」→ 只列到期节点；再点 → 消失
+  heads = foldButtons();
+  heads.find((n) => treeText(n).includes('待复习知识点')).props.onClick();
+  tree = renderTree();
+  const dueBody = probe.flat(tree).find((n) => n.props?.className === 'sa-fold-body');
+  assert.ok(dueBody, '点开后要有待复习列表');
+  assert.ok(treeText(dueBody).includes('卡诺图'), '到期节点要出现');
+  assert.ok(!treeText(dueBody).includes('逻辑代数'), '已精通的不进队列');
+  heads = foldButtons();
+  heads.find((n) => treeText(n).includes('待复习知识点')).props.onClick();
+  tree = renderTree();
+  assert.equal(probe.flat(tree).filter((n) => n.props?.className === 'sa-fold-body').length, 0, '待复习再点一次收起');
+
+  // 5) 展开 / 收起不触发任何请求
+  assert.equal(calls.length, callsBeforeToggle, '点折叠入口不应触发新的请求');
+
+  // 6) 空数据：要闻 0 条 / 待复习 0 个 / 月历无安排 —— 入口仍在，文案带「无」或 0
+  const emptyProbe = p1EffectClient({
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, days: 7, items: [], board: { days: 7, shown: 0, todayCount: 0, fetchedClock: null, total: 0, items: [] } }) }),
+  });
+  const emptyLib = emptyProbe.half.DESCRIPTORS.internals;
+  const emptyDocs = { ...docs, term: { currentId: 't1', terms: [] }, knowledgeNetwork: { nodes: [] }, schedule: { entries: [] }, tasks: { tasks: [] } };
+  const emptyProps = { ...props, docs: emptyDocs };
+  emptyProbe.begin();
+  let emptyTree = expandComponents(emptyLib.todayTab(emptyProps));
+  await emptyProbe.flush();
+  emptyProbe.begin();
+  emptyTree = expandComponents(emptyLib.todayTab(emptyProps));
+  const emptyHeads = emptyProbe.flat(emptyTree).filter((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  assert.equal(emptyHeads.length, 3, '空数据时三个入口仍要在');
+  const emptyTexts = emptyHeads.map((n) => treeText(n));
+  assert.ok(emptyTexts.some((t) => t.includes('本月日程') && t.includes('本月没有安排')), `月历空态入口：${emptyTexts.join(' | ')}`);
+  assert.ok(emptyTexts.some((t) => t.includes('今日要闻') && t.includes('0 条') && t.includes('无')), `要闻空态入口：${emptyTexts.join(' | ')}`);
+  assert.ok(emptyTexts.some((t) => t.includes('待复习知识点') && t.includes('0 个') && t.includes('无')), `待复习空态入口：${emptyTexts.join(' | ')}`);
+});
+
+test('P1 折叠 B：日程页「课程管理」默认收起，点开出现新增课程表单与课程列表', () => {
+  const now = new Date(2026, 10, 26, 10, 0, 0);
+  const probe = statefulClient();
+  const lib = probe.half.DESCRIPTORS.internals;
+  const docs = {
+    courses: { courses: [
+      { id: 'c1', name: '数电', teacher: '王', credits: 3, weekday: 1, sessions: [{ weekday: 1, startPeriod: 1, endPeriod: 2, weeks: '1-16', location: '一教' }] },
+      { id: 'c2', name: '数据结构', weekday: 2, sessions: [{ weekday: 2, startPeriod: 3, endPeriod: 4, weeks: '1-16' }] },
+    ] },
+  };
+  const props = { docs, now, refresh: () => {}, busy: false, run: async (fn) => fn(), setBusy: () => {} };
+  const renderTree = () => { probe.begin(); return expandComponents(lib.scheduleTab(props)); };
+  let tree = renderTree();
+  let flat = probe.flat(tree);
+  let heads = flat.filter((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  assert.equal(heads.length, 1, '日程页只有一个课程管理折叠入口');
+  assert.equal(heads[0].props['aria-expanded'], 'false', '课程管理默认收起');
+  assert.ok(treeText(heads[0]).includes(`课程管理 · ${docs.courses.courses.length} 门`), `收起行要写清门数：${treeText(heads[0])}`);
+  assert.ok(!flat.some((n) => n.type === 'input' && n.props?.placeholder === '课程名'), '默认不渲染新增课程输入框');
+  assert.ok(!treeText(tree).includes('课程列表（'), '默认不渲染课程列表');
+  assert.ok(!flat.some((n) => n.type === 'button' && treeText(n) === '别名'), '默认不渲染别名按钮');
+  // 课表本体仍是主内容，不受折叠影响
+  assert.ok(treeText(tree).includes('数电'), '课表本体仍显示课程');
+
+  heads[0].props.onClick();
+  tree = renderTree();
+  flat = probe.flat(tree);
+  const opened = flat.find((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  assert.equal(opened.props['aria-expanded'], 'true', '点开后 aria-expanded 变 true');
+  assert.ok(flat.some((n) => n.type === 'input' && n.props?.placeholder === '课程名'), '点开后出现新增课程输入框');
+  assert.ok(treeText(tree).includes(`课程列表（${docs.courses.courses.length}）`), '点开后出现课程列表');
+  assert.ok(flat.some((n) => n.type === 'button' && treeText(n) === '别名'), '点开后出现别名按钮');
+  assert.ok(flat.some((n) => n.type === 'button' && treeText(n) === '删除'), '点开后出现删除按钮');
+});
+
+test('P1 折叠 C：截止页「录入」默认收起，meta 显示当前模式，同步状态与扫描按钮留在折叠区外', () => {
+  const now = new Date(2026, 10, 26, 10, 0, 0);
+  const docs = {
+    courses: { courses: [{ id: 'c1', name: '数电' }] },
+    tasks: { tasks: [{ id: 't1', title: '交数电作业', due: '2026-11-27 23:59', courseId: 'c1', kind: 'homework' }] },
+    deliverables: { items: [] },
+  };
+  const probe = statefulClient();
+  const lib = probe.half.DESCRIPTORS.internals;
+  const props = { docs, now, refresh: () => {}, busy: false, run: async (fn) => fn(), setBusy: () => {} };
+  const renderTree = () => { probe.begin(); return expandComponents(lib.deadlinesTab(props)); };
+  let tree = renderTree();
+  let flat = probe.flat(tree);
+  let heads = flat.filter((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  assert.equal(heads.length, 1, '截止页只有一个录入折叠入口');
+  assert.equal(heads[0].props['aria-expanded'], 'false', '录入默认收起');
+  assert.equal(treeText(heads[0]), '▸录入 · 单条快录', `收起行要写「录入 · 当前模式」：${treeText(heads[0])}`);
+  assert.ok(!flat.some((n) => n.type === 'textarea'), '默认不渲染录入框');
+  assert.ok(!flat.some((n) => n.type === 'input' && n.props?.placeholder === '任务标题'), '默认不渲染新增任务表单');
+  const pageText = treeText(tree);
+  assert.ok(pageText.includes('网络学堂同步'), '同步状态留在折叠区外可见');
+  assert.ok(pageText.includes('重新扫描并归档'), '提交件归档（扫描）按钮留在折叠区外可见');
+  assert.ok(pageText.includes('共 1 条'), '任务条数与列表不受折叠影响');
+
+  heads[0].props.onClick();
+  tree = renderTree();
+  flat = probe.flat(tree);
+  assert.ok(flat.some((n) => n.type === 'textarea'), '点开后出现录入框');
+  assert.ok(flat.some((n) => n.type === 'input' && n.props?.placeholder === '任务标题'), '点开后出现新增任务表单');
+  const batchBtn = flat.find((n) => n.type === 'button' && treeText(n) === '批量粘贴');
+  assert.ok(batchBtn, '点开后能切到批量粘贴');
+  batchBtn.props.onClick();
+  tree = renderTree();
+  flat = probe.flat(tree);
+  const reopened = flat.find((n) => n.type === 'button' && n.props?.className === 'sa-fold-head');
+  assert.ok(treeText(reopened).includes('录入 · 批量粘贴'), `切换模式后 meta 跟着变：${treeText(reopened)}`);
+  assert.equal(reopened.props['aria-expanded'], 'true', '切模式不把折叠区合上');
+  assert.ok(treeText(tree).includes('共 1 条'), '导入区折叠不影响任务条数');
 });

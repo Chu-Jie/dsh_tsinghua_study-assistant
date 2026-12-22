@@ -288,22 +288,29 @@ test('人设不进响应体、不进日志：响应仍只有 {ok, reply}', async
 
 const CLIENT_FILES = ['client.full.js', 'client.js'];
 
-test('证据块已挪到 analysisBlock 之后、markError 之前，且顶部「有 N 条依据」说明行已删除', async () => {
+test('关联练习单独放在详情卡前部，来源路径由助手按需查询', async () => {
   for (const file of CLIENT_FILES) {
     const source = await fs.readFile(new URL(`../${file}`, import.meta.url), 'utf8');
     const atAnalysis = source.indexOf('\n        analysisBlock,');
-    const atEvidence = source.indexOf("evidenceRows(selectedNode.evidence, 'sel').length === 0");
+    const atRelated = source.indexOf("className: 'sa-kp-related'");
+    const atRelatedRows = source.indexOf("...evidenceRows(selectedQuestionEvidence, 'sel-questions')");
+    const atAnalysisBlock = source.indexOf('const analysisBlock =');
     const atMarkError = source.indexOf("markError === '' ? null : h('div', { className: 'sa-error'");
     assert.ok(atAnalysis > 0, `${file} 找不到 analysisBlock 位置`);
-    assert.ok(atEvidence > 0, `${file} 找不到证据块`);
+    assert.ok(atRelated > 0, `${file} 找不到关联练习卡`);
+    assert.ok(atRelatedRows > atRelated, `${file} 关联练习题目应放在独立卡片中`);
+    assert.ok(atAnalysis > atRelatedRows, `${file} 关联练习卡应排在详解之前`);
     assert.ok(atMarkError > 0, `${file} 找不到 markError 位置`);
-    assert.equal(atEvidence > atAnalysis, true, `${file} 证据块必须在 analysisBlock 之后`);
-    assert.equal(atEvidence < atMarkError, true, `${file} 证据块必须在 markError 之前（详情卡最后一块）`);
+    assert.equal(atRelated < atAnalysis, true, `${file} 关联练习卡应排在 analysisBlock 前面`);
+    assert.equal(atAnalysis < atMarkError, true, `${file} 详解与状态提示顺序应保持`);
 
-    assert.equal(source.includes("'证据'"), true, `${file} 证据块标题必须保留`);
+    assert.equal(source.includes("h('h4', { className: 'sa-grow sa-kp-related-title' }, '关联练习')"), true, `${file} 关联练习标题必须保留`);
     assert.equal(source.includes('条依据（题目'), false, `${file} 顶部「有 N 条依据…」说明行必须删掉`);
     assert.equal(source.includes('还没有任何题目或资料页支持它'), false, `${file} 空证据说明行也必须删掉`);
     assert.equal(source.includes("pill('未验证', 'soon')"), true, `${file} 未验证徽标必须保留`);
+    const analysisBlock = source.slice(atAnalysisBlock, source.indexOf('const nodeCard =', atAnalysisBlock));
+    assert.equal(analysisBlock.includes('selectedPoint.sources'), false, `${file} 详解卡不再重复铺开来源路径`);
+    assert.equal(analysisBlock.includes('看原文页'), false, `${file} 详解卡不再放看原页入口`);
   }
 });
 

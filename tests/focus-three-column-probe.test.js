@@ -225,17 +225,18 @@ test('渲染：进学习模式后出现左/中/右三栏、两条边界分隔条
 
   const pane = f.find((n) => n.props?.className === 'sa-reader-pane');
   assert.equal(pane.props['data-focus-three-col'], 'true', '进专注后正文面要打 data-focus-three-col');
-  assert.equal(pane.props.style['--sa-focus-rail'], '200px', '左栏默认 200px');
-  assert.equal(pane.props.style['--sa-focus-chat'], '360px', '右栏默认 360px');
+  // 阅读页沿用讲义 20% / 56% / 24% 三栏。测试视口默认为 1440px。
+  assert.equal(pane.props.style['--sa-focus-rail'], '288px', '阅读目录宽度');
+  assert.equal(pane.props.style['--sa-focus-chat'], '346px', '阅读助手宽度');
   assert.ok(f.some((n) => n.props?.className === 'sa-focus-chat'), '右栏 .sa-focus-chat 要渲染出来');
   assert.ok(f.some((n) => n.props?.['data-sa-focus-chat'] === 'true'), '右栏要带探针标记');
 
   const boundaries = f.filter((n) => n.props?.className === 'sa-focus-boundary');
   assert.deepEqual(boundaries.map((n) => n.props['data-sa-boundary']).sort(), ['chat', 'rail'], '两条边界分隔条：左栏边界 + 右栏边界');
   const rail = boundaries.find((n) => n.props['data-sa-boundary'] === 'rail');
-  assert.equal(rail.props.style.left, '200px', '左边界贴左栏右缘');
+  assert.equal(rail.props.style.left, pane.props.style['--sa-focus-rail'], '左边界贴左栏右缘');
   const chatBoundary = boundaries.find((n) => n.props['data-sa-boundary'] === 'chat');
-  assert.equal(chatBoundary.props.style.left, 'calc(100vw - 360px)', '右边界贴右栏左缘');
+  assert.equal(chatBoundary.props.style.left, 'calc(100vw - ' + pane.props.style['--sa-focus-chat'] + ')', '右边界贴右栏左缘');
 
   // 2026-11-23 产品化（大卡块 D/E）：右栏里那句「在宿主右栏打开测试标签（HOST SLOT OK）」
   // 的探针按钮随真聊天上线被删（卡 ③ 块 E 明确要求），右栏改挂聊天组件（FocusChatPanel）。
@@ -292,17 +293,17 @@ test('渲染：左栏可隐藏可恢复，隐藏后左边界同步消失；右�
   f = render();
   assert.ok(f.some((n) => n.props?.className === 'sa-focus-header sa-study-header'), '点浮标后左栏恢复');
 
-  // 右栏：隐藏 → .sa-focus-chat 消失、右边界消失、右侧浮标出现；点浮标 → 回来
+  // 右栏隐藏时保留助手组件和草稿，右边界消失，点恢复后重新可见。
   // （收起按钮现在长在聊天组件里；这里直接调右栏挂载时传下去的 onHide，等价于点那颗「收起 ⟩」）
   const asideNow = f.find((n) => n.props?.['data-sa-focus-chat'] === 'true');
   asideNow.children.find((c) => typeof c?.type === 'function').props.onHide();
   f = render();
-  assert.ok(!f.some((n) => n.props?.className === 'sa-focus-chat'), '右栏隐藏后不再渲染');
+  assert.equal(f.find((n) => n.props?.className === 'sa-focus-chat').props.hidden, true, '助手收起仍挂载');
   assert.ok(!f.some((n) => n.props?.['data-sa-boundary'] === 'chat'), '右边界同步隐藏');
   assert.ok(f.some((n) => n.props?.['data-sa-stub'] === 'right'), '右侧恢复浮标出现');
   f.find((n) => n.props?.['data-sa-stub'] === 'right').props.onClick();
   f = render();
-  assert.ok(f.some((n) => n.props?.className === 'sa-focus-chat'), '点浮标后右栏恢复');
+  assert.equal(f.find((n) => n.props?.className === 'sa-focus-chat').props.hidden, false, '点浮标后右栏恢复');
 
   // 2026-11-23 产品化（大卡块 E）：探针里那颗「打开宿主测试标签」的入口按钮已删，
   // 「关掉右栏后左缘那条轴也消失」由上一段断言；openTab 路径的钉子改由「B：开关打开时」那条负责。
